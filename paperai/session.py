@@ -302,7 +302,7 @@ class DocSession:
         with self.lock:
             missing = [p for p in pages if self._missing_chunk(p) is not None]
             waiting = bool(missing) and self.mode != "off"
-            if self.mode == "ctrl":
+            if self.mode in ("ctrl", "parse"):
                 self.requests.extend((p, "") for p in missing if (p, "") not in self.requests)
             blocks = sorted((b for b in self.blocks if b.get("page") in pages), key=lambda b: b["page"])
             scored = [(i, _words(self._source_text(b))) for i, b in enumerate(blocks) if b["type"] in TRANSLATABLE_TYPES]
@@ -393,9 +393,24 @@ class DocSession:
             self.requests.pop(0)
         return None
 
+    def _parse_step(self):
+        """parse 模式：跟著閱讀位置解析，再補擷取內容缺的分段；只回傳 chunk，不細翻。"""
+        for page in self.focus:
+            start = self._missing_chunk(page)
+            if start is not None:
+                return ("chunk", start)
+        while self.requests:
+            page, text = self.requests[0]
+            start = self._missing_chunk(page) if not text else None
+            if start is not None:
+                return ("chunk", start)
+            self.requests.pop(0)
+        return None
+
     def _next_step(self):
-        mode = self.mode
-        return self._focus_step() if mode == "auto" else self._request_step() if mode == "ctrl" else None
+        steps = {"auto": self._focus_step, "ctrl": self._request_step, "parse": self._parse_step}
+        step = steps.get(self.mode)
+        return step() if step else None
 
     def next_task(self):
         with self.lock:

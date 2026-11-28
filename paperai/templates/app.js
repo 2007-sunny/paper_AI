@@ -228,10 +228,11 @@
     });
 
     // ---------- 設定選單與設置 ----------
-    const MODE_LABELS = { auto: '自動', ctrl: '按 Ctrl 才翻', off: '關閉' };
+    const MODE_LABELS = { auto: '自動', ctrl: '按 Ctrl 才翻', parse: '只解析', off: '關閉' };
     const MODE_HINTS = {
         auto: '讀到哪裡，就解析並細翻到哪裡。',
         ctrl: '按 Ctrl 先顯示粗翻，同時細翻這一段，完成後自動換掉。',
+        parse: '不翻譯：讀到哪裡就解析到哪裡，讓「擷取內容」能取得 LaTeX 公式。按 Ctrl 只顯示粗翻（照常計費），不用本機模型；已完成的細翻照常顯示。',
         off: '省電：不用 GPU，停止解析、細翻和單字的本機補充；已完成的細翻照常顯示。',
     };
     const SETTING_INPUTS = { 'set-lookahead': 'lookahead', 'set-model': 'model', 'set-monthly': 'monthly_chars',
@@ -1476,7 +1477,7 @@
         $('lookup').hidden = false;
         $('lookup-term').textContent = text;
         $('lookup-zh').textContent = '查詢中…';
-        const useLocal = currentMode() !== 'off';  // 關閉細翻時不用 GPU，只顯示 Google 譯名
+        const useLocal = ['auto', 'ctrl'].includes(currentMode());  // 只解析或關閉細翻時不用本機模型，只顯示 Google 譯名
         $('lookup-more').textContent = useLocal ? '本機模型正在依上下文補充…' : '';
         $('lookup-sentences').innerHTML = '';
         api('/api/lookup', { term: text })
