@@ -493,8 +493,10 @@
             viewport: page.getViewport({ scale: cssScale }), textDivs: [],
         }).promise;
         if (stale()) { layer.remove(); return; }
+        bindTextLayer(layer);
         oldLayers.forEach((old) => old.remove());  // OCR 層也一起換，ensureOcrLayer 會依新尺寸重建
         layer.style.visibility = '';
+        schedulePaint();
 
         ensureOcrLayer(holder);
     }
@@ -538,7 +540,197 @@
         });
         const naturals = spans.map(([span]) => span.getBoundingClientRect().width);
         spans.forEach(([span, target], i) => { if (naturals[i]) span.style.transform = `scaleX(${target / naturals[i]})`; });
+        bindTextLayer(layer);
+        schedulePaint();
     }
+
+    // ---------- 選取：終點固定與反白色塊 ----------
+    // 終點固定（PDF.js 4.x TextLayerBuilder 的作法，移植到 3.11 的 renderTextLayer）：每個文字層有一個 endOfContent。
+    // 拖曳時把它移到 DOM 中目前終點 span 的後面（往回拖時放在起點前），並撐滿整層；滑鼠落在空白處時就落在它上面，
+    // 終點留在原處。沒有它時 Chrome 會把終點放到「子節點之間」的某個位置，常在別欄別行，反白一直跳。Firefox 原生就處理得好。
+    const textLayers = new Map();  // 文字層 → endOfContent
+    const firefox = CSS.supports('-moz-user-select', 'none');
+    function bindTextLayer(layer) {
+        const end = document.createElement('div');
+        end.className = 'endOfContent';
+        layer.append(end);
+        layer.addEventListener('mousedown', () => layer.classList.add('selecting'));
+        textLayers.set(layer, end);
+    }
+    function resetTextLayers() {
+        textLayers.forEach((end, layer) => {
+            if (!layer.isConnected) { textLayers.delete(layer); return; }  // 縮放、換 OCR 層或關閉文件後留下的舊層
+            layer.append(end);
+            layer.classList.remove('selecting');
+        });
+    }
+    let pointerDown = false, prevRange = null;
+    document.addEventListener('pointerdown', () => { pointerDown = true; });
+    document.addEventListener('pointerup', () => { pointerDown = false; resetTextLayers(); });
+    window.addEventListener('blur', () => { pointerDown = false; resetTextLayers(); });
+    document.addEventListener('keyup', () => { if (!pointerDown) resetTextLayers(); });
+    document.addEventListener('selectionchange', () => {
+        const sel = document.getSelection();
+        if (!sel.rangeCount) { resetTextLayers(); return; }
+        const range = sel.getRangeAt(0);
+        textLayers.forEach((end, layer) => {
+            if (!layer.isConnected) textLayers.delete(layer);
+            else if (range.intersectsNode(layer)) layer.classList.add('selecting');
+            else { layer.append(end); layer.classList.remove('selecting'); }
+        });
+        if (!firefox) {
+            const modifyStart = prevRange && (range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0
+                                              || range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0);
+            let anchor = modifyStart ? range.startContainer : range.endContainer;
+            if (anchor.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode;
+            const layer = anchor.parentElement?.closest('.textLayer');
+            const end = textLayers.get(layer);
+            if (end && anchor !== end) anchor.parentElement.insertBefore(end, modifyStart ? anchor : anchor.nextSibling);
+        }
+        prevRange = range.cloneRange();
+        selectDebug?.step(sel);
+    });
+
+    // 反白色塊：原生 ::selection 設成透明，改畫逐行合併的色塊（.sel-paint，在文字層之上、不接收滑鼠）。
+    // 原生反白只畫在每個字框上：PDF 常把左右對齊的行拆成「單字＋自然寬度的空格」，字距撐大處留白；
+    // span 高度只有一個字高，行與行之間有縫；上下標高低不齊。只畫畫面附近的頁，捲動時補畫。
+    let paintQueued = false;
+    function schedulePaint() {
+        if (paintQueued) return;
+        paintQueued = true;
+        requestAnimationFrame(() => { paintQueued = false; paintSelection(); });
+    }
+    document.addEventListener('selectionchange', schedulePaint);
+    viewer.addEventListener('scroll', () => { if (!document.getSelection().isCollapsed) schedulePaint(); }, { passive: true });
+    function paintSelection() {
+        pagesBox.querySelectorAll('.sel-paint').forEach((p) => { if (p.firstChild) p.replaceChildren(); });
+        const sel = document.getSelection();
+        if (!sel.rangeCount || sel.isCollapsed) return;
+        const range = sel.getRangeAt(0);
+        const view = viewer.getBoundingClientRect();
+        for (const holder of pagesBox.querySelectorAll('.pdf-page')) {
+            if (!range.intersectsNode(holder)) continue;
+            const box = holder.getBoundingClientRect();
+            if (box.bottom < view.top - view.height || box.top > view.bottom + view.height) continue;
+            const paint = holder.querySelector('.sel-paint');
+            for (const ln of selectionLines(range, holder)) {
+                const el = document.createElement('div');
+                // 用頁面比例，縮放時跟著頁框伸縮
+                Object.assign(el.style, { left: `${(ln.l - box.left) / box.width * 100}%`, top: `${(ln.t - box.top) / box.height * 100}%`,
+                                          width: `${(ln.r - ln.l) / box.width * 100}%`, height: `${(ln.b - ln.t) / box.height * 100}%` });
+                paint.append(el);
+            }
+        }
+    }
+
+    // 一頁裡被選到的文字，逐行合併成框（client 座標）。反白色塊與標記共用，畫出來的就是存成標記的範圍。
+    // 規則都是實測幾份 PDF 調出來的，改之前用 polar disks、舊 OCR 的 PRL 48.714、含公式的 PRL 94.214101 比較：
+    // - 空白與寬度 0 的 span 也要算（公式符號沒有 Unicode 時 PDF.js 量不出寬度），它們標出那裡有字，字距才接得起來
+    // - 舊 OCR 文字層常有辨識錯的字元，字框高好幾行；高於中位數 SELECT_TALL 倍的不分行也不畫，否則會把上下行併成一行
+    // - 分行看中心點離該行基準中心的距離，基準不隨併入的字擴大（避免一行一行連鎖吸進來）
+    // - 同一行取主體字（寬度總和最大的字高）的上下緣，上下標不撐高整行；字距不超過 SELECT_GAP 倍行高才相連（避免跨欄）
+    // - 上下相鄰、水平重疊的兩行，縫小於半個行高（或已經疊在一起）就各補到中線
+    const SELECT_TALL = 1.8, SELECT_GAP = 1.5;
+    function selectionLines(range, holder) {
+        let rects = [];
+        for (const span of holder.querySelectorAll('.textLayer span')) {
+            const text = span.firstChild;
+            if (!text || text.nodeType !== Node.TEXT_NODE || !range.intersectsNode(text)) continue;
+            const r = document.createRange();
+            r.selectNodeContents(text);
+            if (range.compareBoundaryPoints(Range.START_TO_START, r) > 0) r.setStart(range.startContainer, range.startOffset);
+            if (range.compareBoundaryPoints(Range.END_TO_END, r) < 0) r.setEnd(range.endContainer, range.endOffset);
+            // 左右取選到的那一段，上下取 span 的框（line-height 1，等於 PDF 的字級）；Range 的高度是備用字型的
+            // 整個字身，約 1.45 倍，OCR 層會比行距還高、上下行疊在一起
+            const b = r.getBoundingClientRect(), s = span.getBoundingClientRect();
+            if (s.height >= 0.5) rects.push({ l: b.left, t: s.top, r: b.right, b: s.bottom, h: s.height, w: b.width });
+        }
+        if (!rects.length) return [];
+        const hs = rects.map((r) => r.h).sort((a, b) => a - b);
+        const med = hs[Math.floor(hs.length / 2)];
+        rects = rects.filter((r) => r.h <= SELECT_TALL * med).sort((a, b) => (a.t + a.b) / 2 - (b.t + b.b) / 2 || a.l - b.l);
+        const rows = [];
+        for (const r of rects) {
+            const c = (r.t + r.b) / 2;
+            const row = rows.find((w) => Math.abs(c - w.c) < 0.5 * med);
+            if (row) row.items.push(r);
+            else rows.push({ c, items: [r] });
+        }
+        const lines = [];
+        for (const row of rows) {
+            const byH = new Map();
+            row.items.forEach((r) => { const k = Math.round(r.h); byH.set(k, (byH.get(k) || 0) + r.w); });
+            const h = [...byH.entries()].sort((a, b) => b[1] - a[1])[0][0];
+            const main = row.items.find((r) => Math.round(r.h) === h);
+            row.items.sort((a, b) => a.l - b.l);
+            let cur = null;
+            for (const r of row.items) {
+                if (cur && r.l - cur.r <= SELECT_GAP * (main.b - main.t)) cur.r = Math.max(cur.r, r.r);
+                else { cur = { l: r.l, r: r.r, t: main.t, b: main.b }; lines.push(cur); }
+            }
+        }
+        lines.sort((a, b) => a.t - b.t);
+        for (const a of lines) {
+            const next = lines.filter((b) => b.t > a.t + 0.5 * (a.b - a.t) && Math.min(a.r, b.r) - Math.max(a.l, b.l) > 0).sort((x, y) => x.t - y.t)[0];
+            if (next && next.t - a.b < 0.5 * (a.b - a.t)) { const mid = (a.b + next.t) / 2; a.b = mid; next.t = mid; }
+        }
+        return lines.filter((ln) => ln.r - ln.l >= 1);
+    }
+
+    // 除錯：在主控台執行 paperaiSelectDebug(true) 開啟（存在 localStorage，重新整理後仍有效），false 關閉。
+    // 拖曳時用紅點標出選取終點，放開後在主控台列出這次拖曳的「跳動」（終點一步移動的距離比滑鼠多 3 個行高以上）、
+    // 「落空」（終點不在文字 span 裡）與最後的選取字數，用來比較改動前後選字是否穩定
+    let selectDebug = null;
+    window.paperaiSelectDebug = (on) => {
+        localStorage.setItem('paperaiSelectDebug', on ? '1' : '');
+        selectDebug?.dot.remove();
+        selectDebug = on ? makeSelectDebug() : null;
+        return on ? '選取除錯已開啟' : '選取除錯已關閉';
+    };
+    function makeSelectDebug() {
+        const dot = document.createElement('div');
+        dot.className = 'select-debug-dot';
+        dot.hidden = true;
+        document.body.append(dot);
+        let rec = null, mouse = { x: 0, y: 0 };
+        document.addEventListener('pointermove', (e) => { mouse = { x: e.clientX, y: e.clientY }; });
+        document.addEventListener('pointerdown', (e) => { rec = e.target.closest?.('#viewer') ? { events: 0, jumps: 0, misses: 0, maxExtra: 0, last: null } : null; });
+        document.addEventListener('pointerup', () => {
+            if (!rec || !selectDebug) return;
+            const r = rec;
+            rec = null;
+            setTimeout(() => {
+                dot.hidden = true;
+                if (r.events) console.table({ 事件數: r.events, 跳動: r.jumps, 落空: r.misses, 終點多跳px: Math.round(r.maxExtra),
+                                              選取字數: document.getSelection().toString().length });
+            }, 0);
+        });
+        return {
+            dot,
+            step(sel) {
+                if (!rec || !sel.focusNode) return;
+                rec.events++;
+                const span = sel.focusNode.nodeType === Node.TEXT_NODE ? sel.focusNode.parentElement : sel.focusNode;
+                const inText = span?.tagName === 'SPAN' && span.closest('.textLayer');
+                if (!inText) rec.misses++;
+                const lineH = inText ? span.getBoundingClientRect().height || 12 : 12;
+                const caret = document.createRange();
+                try { caret.setStart(sel.focusNode, sel.focusOffset); } catch (e) { return; }
+                const rect = caret.getClientRects()[0] || (span?.getBoundingClientRect?.());
+                if (!rect) return;
+                const x = rect.left, y = rect.top + rect.height / 2;
+                Object.assign(dot.style, { left: `${x}px`, top: `${y}px` });
+                dot.hidden = false;
+                if (rec.last) {
+                    const extra = Math.hypot(x - rec.last.x, y - rec.last.y) - Math.hypot(mouse.x - rec.last.mx, mouse.y - rec.last.my);
+                    rec.maxExtra = Math.max(rec.maxExtra, extra);
+                    if (extra > 3 * Math.max(lineH, 8)) rec.jumps++;
+                }
+                rec.last = { x, y, mx: mouse.x, my: mouse.y };
+            },
+        };
+    }
+    if (localStorage.getItem('paperaiSelectDebug')) selectDebug = makeSelectDebug();
 
     const lazy = new IntersectionObserver((entries) => {
         entries.forEach((en) => { if (en.isIntersecting) renderPage(en.target).catch(() => {}); });
@@ -586,7 +778,7 @@
             const fallback = first.width / first.height;
             const aspectOf = (p) => info.aspects?.[p] || fallback;
             pagesBox.innerHTML = info.pages.map((p) =>
-                `<div class="pdf-page" data-page="${p}" data-aspect="${aspectOf(p)}"><div class="annot-layer"></div><div class="overlay-layer"></div></div>`).join('');
+                `<div class="pdf-page" data-page="${p}" data-aspect="${aspectOf(p)}"><div class="sel-paint"></div><div class="annot-layer"></div><div class="overlay-layer"></div></div>`).join('');
             $('page-total').textContent = owner.pdf.numPages;
             pagesBox.querySelectorAll('.pdf-page').forEach((holder) => lazy.observe(holder));
             fitPages();
@@ -1006,33 +1198,20 @@
             }
         }
     }
-    // 選取範圍換成每頁的標記框：同一行的片段併成一個框，單位換成 point
+    // 選取範圍換成每頁的標記框：與反白色塊同一套逐行合併（selectionLines），單位換成 point
     async function selectionRects(sel, pages) {
-        const clientRects = [...sel.getRangeAt(0).getClientRects()].filter((r) => r.width >= 1 && r.height >= 1);
+        const range = sel.getRangeAt(0);
         const byPage = new Map();
         for (const page of pages) {
             const holder = holderOf(page);
             if (!holder) continue;
-            const box = holder.getBoundingClientRect();
-            const inside = clientRects
-                .filter((r) => r.top + r.height / 2 >= box.top && r.top + r.height / 2 <= box.bottom && r.height < box.height * 0.08)
-                .sort((a, b) => a.top - b.top || a.left - b.left);
-            const lines = [];
-            for (const r of inside) {
-                const last = lines[lines.length - 1];
-                if (last && Math.abs(r.top - last.top) < r.height * 0.5 && r.left <= last.right + 8) {
-                    last.right = Math.max(last.right, r.right);
-                    last.top = Math.min(last.top, r.top);
-                    last.bottom = Math.max(last.bottom, r.bottom);
-                } else {
-                    lines.push({ left: r.left, top: r.top, right: r.right, bottom: r.bottom });
-                }
-            }
+            const box = holder.getBoundingClientRect();  // 先量，後面的 await 期間頁面可能捲動
+            const lines = selectionLines(range, holder);
             if (!lines.length) continue;
             const view = await pageView(current, page);
             const sx = view.width / box.width, sy = view.height / box.height;
-            byPage.set(page, lines.map((l) => [(l.left - box.left) * sx, (l.top - box.top) * sy,
-                                               (l.right - box.left) * sx, (l.bottom - box.top) * sy].map((v) => Math.round(v * 10) / 10)));
+            byPage.set(page, lines.map((l) => [(l.l - box.left) * sx, (l.t - box.top) * sy,
+                                               (l.r - box.left) * sx, (l.b - box.top) * sy].map((v) => Math.round(v * 10) / 10)));
         }
         return byPage;
     }

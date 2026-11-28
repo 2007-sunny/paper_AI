@@ -54,6 +54,7 @@ SSE 事件（`/api/docs/<名稱>/events`）：`fine`（page）、`progress`（do
 | Ctrl 判定 | `ctrlAlone` 與其 keydown／keyup 監聽 |
 | 譯文覆蓋 | `toggleParagraph`、`fillOverlay`、`fitOverlay`（`MIN_FONT`） |
 | 選字選單、查詢、擷取內容 | `selection-menu` 相關監聽 |
+| 選取終點固定與反白色塊 | `bindTextLayer`、`resetTextLayers`、`textLayers`（文字層 → `endOfContent`，PDF.js 4.x 作法）與全域 `selectionchange`；`paintSelection`（`schedulePaint`，只畫畫面附近的頁）、`selectionLines`（逐行合併，`SELECT_TALL`、`SELECT_GAP`；`selectionRects` 也用它）；除錯 `paperaiSelectDebug`／`makeSelectDebug`；CSS `.endOfContent`、`.textLayer.selecting`、`.sel-paint`、`.textLayer` 的 `overflow: clip` |
 
 ## 細翻流程與對應模組
 

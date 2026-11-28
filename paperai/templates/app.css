@@ -56,9 +56,18 @@ body.side-closed .sidebar { display: none; }
 .pdf-page { position: relative; flex: none; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .25); }
 .pdf-page canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
 
-.textLayer { position: absolute; inset: 0; overflow: hidden; line-height: 1; opacity: 1; }
+/* overflow: clip 而不是 hidden：hidden 的層仍可被捲動（scrollIntoView、拖曳選字時的自動捲動），一捲字就和 canvas 錯開 */
+.textLayer { position: absolute; inset: 0; overflow: clip; line-height: 1; opacity: 1; }
 .textLayer span, .textLayer br { position: absolute; color: transparent; white-space: pre; transform-origin: 0 0; cursor: text; }
-.textLayer ::selection { background: rgba(47, 111, 222, .3); }
+/* 原生反白只畫在每個字框上，字距撐大的行與行縫會斷開；改由 paintSelection 在 .sel-paint 畫逐行合併的色塊 */
+.textLayer ::selection { background: transparent; }
+/* 選取終點固定（PDF.js 4.x 的作法）：拖到空白處時落在 endOfContent 上，終點留在原處，不會跳到別欄別行 */
+.textLayer > :not(.endOfContent) { z-index: 1; }
+.textLayer .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
+.textLayer.selecting .endOfContent { top: 0; }
+.sel-paint { position: absolute; inset: 0; pointer-events: none; opacity: .3; }
+.sel-paint div { position: absolute; background: #2f6fde; }
+.select-debug-dot { position: fixed; z-index: 30; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: #e03131; pointer-events: none; }
 
 .overlay-layer { position: absolute; inset: 0; pointer-events: none; }
 .overlay { position: absolute; overflow-y: auto; pointer-events: auto; padding: 0 2px; background: #fffef7; color: #16202a;
