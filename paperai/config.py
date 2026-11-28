@@ -18,7 +18,7 @@ NUM_CTX = 16384      # 需容納術語擷取的 25000 字元採樣
 NUM_PREDICT = 4096   # 單次回覆上限，避免失控生成
 ROUGH_MONTHLY_CHARS = 450_000  # 每月送 Google 的字元上限，防止意外超額
 ROUGH_MAX_CHARS = 500_000      # Google 每月免費額度，設定頁不能超過
-FINE_MODES = ("auto", "ctrl", "off")  # 讀到就翻／按 Ctrl 才翻／關閉（不用 GPU）
+FINE_MODES = ("auto", "ctrl", "parse", "off")  # 讀到就翻／按 Ctrl 才翻／只解析不翻譯／關閉（不用 GPU）
 FINE_MODE = "auto"
 # 設定頁「進階」的預設值，使用者調整後存在 library.db
 ADVANCED_DEFAULTS = {

@@ -460,6 +460,11 @@ def translate_paragraph(name: str, req: TranslateRequest):
     if fine:
         return {"html": render_markdown(fine), "source": "fine"}
     if req.source == "fine":
+        mode = session.mode
+        if mode == "parse":
+            raise HTTPException(404, "目前是只解析模式，這一段沒有細翻")
+        if mode == "off":
+            raise HTTPException(404, "細翻已關閉，這一段沒有細翻")
         session.request_fine(req.page, text)
         worker.notify()
         raise HTTPException(404, "這一段還沒有細翻，已排入細翻")

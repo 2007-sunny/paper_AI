@@ -24,7 +24,7 @@
 | 擷取內容 | `DocSession.extract`（`context` 定位短選取、`whole`）、`_extract_blocks`、`_trim_to_selection`、`_md_words`；路由 `/api/docs/<名稱>/extract`；前端 `loadExtract`、`ask-whole` 按鈕（`askWhole` 預設 true＝整段） |
 | 粗細翻對應 | `DocSession.fine_translation`（`retried`）、`_match_blocks`（單一區塊：`MATCH_PARAGRAPH`、`MATCH_BLOCK`；連續區塊：`MATCH_RUN_BLOCK`、`RUN_TRIM`、`EDGE_ANCHOR`）、`_retry`；沒翻成中文：`translator.untranslated`；切換：前端 `switchSource`、`fillOverlay(el, page, source)`、`/translate` 的 `source` |
 | 翻譯設定 | `library.translation_settings`、`save_translation_settings`、`save_doc_mode`、`fine_mode`；路由 `/api/settings`、`/api/models`、`/api/docs/<名稱>/mode`；預設值 `config.ADVANCED_DEFAULTS` |
-| 細翻模式排程 | `DocSession._next_step`（`_focus_step`、`_request_step`、`request_fine`）；`Worker.settings_changed`、`parser.cancel`、`llm.unload_model` |
+| 細翻模式排程 | `DocSession._next_step`（`_focus_step`、`_request_step`、`_parse_step`、`request_fine`）；`Worker.settings_changed`、`parser.cancel`、`llm.unload_model` |
 | 背景排程優先順序 | `session.Worker._next` |
 | 細翻範圍（目前頁與預先頁數） | 路由 `/focus` → `DocSession.set_focus`、`_focus_step` |
 | 區塊對應 PDF 頁碼 | `pages.assign_pages` |
