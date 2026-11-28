@@ -143,7 +143,7 @@ def page_blocks(pdf_path: str, page: int, ocr_dir: str = None) -> dict:
                       "pieces": [{"text": text + " " if space else text, "left": x0 / width * 100,
                                   "width": (end - x0) / width * 100}
                                  for x0, _, end, text, space in _line_pieces(line, words[i] if i < len(words) else [])]}
-                     for i, line in sorted(enumerate(lines), key=lambda item: (item[1][1], item[1][0]))]
+                     for i, line in ((i, lines[i]) for i in (_reading_order(ocr) if lines else []))]  # 雙欄先左後右
         return {"blocks": blocks, "figures": figures, "aspect": width / height, "ocr_lines": ocr_lines}
     finally:
         pdf.close()
@@ -222,31 +222,142 @@ def _region_of(line: list, regions: list):
     return min(inside, key=lambda r: LAYOUT_PRIORITY.get(r[4], len(LAYOUT_PRIORITY)), default=None)
 
 
-def _group_lines(lines: list, regions: list = ()) -> list:
-    """把 OCR 的文字行併成段落。有版面分析時先依區塊分開（標題不會併進內文），
-    公式、圖片、頁首頁尾區塊裡的行不翻譯；區塊內或沒有版面資訊時，再用位置規則分段。"""
+COLUMN_SEARCH = (0.3, 0.7)  # 欄間只在文字範圍寬度的這一段找
+COLUMN_MIN_LINES = 4        # 左右兩邊各至少這麼多寫滿半邊的行和另一欄的行同高，才算雙欄
+COLUMN_FULL = 0.6           # 寫滿半邊：行寬至少是那一半寬度的這個比例
+COLUMN_SLACK = 2            # 欄間範圍：跨過的行比最少時多不到這麼多行
+COLUMN_MIN_SHARE = 0.25     # 並排的行至少佔全頁行數的這個比例（單欄頁偶爾有公式和編號並排）
+COLUMN_MAX_CROSS = 0.15     # 並排的高度範圍內跨過欄間的行，最多是並排行數的這個比例
+COLUMN_SPAN = 0.03          # 左右都超出欄間文字範圍寬度的這個比例，才算跨欄（欄內公式編號只稍微超出）
+
+
+def _column_gutter(lines: list):
+    """雙欄頁欄間的 x（point）；單欄回傳 None。
+
+    在文字範圍寬度 30–70% 之間找跨過的行最少的位置，再要求兩邊有足夠多同高並排的行，
+    而且並排的高度範圍內幾乎沒有行跨過去；單欄頁的內文行都跨過中線，公式和編號偶爾並排也不夠數。
+    """
+    if len(lines) < COLUMN_MIN_LINES * 2:
+        return None
+    lo, hi = min(line[0] for line in lines), max(line[2] for line in lines)
+    xs = range(int(lo + (hi - lo) * COLUMN_SEARCH[0]), int(lo + (hi - lo) * COLUMN_SEARCH[1]) + 1)
+    counts = [sum(1 for line in lines if line[0] < x < line[2]) for x in xs]
+    if not counts:
+        return None
+    # 跨過的行最少的位置往兩邊延伸到多出 COLUMN_SLACK 行為止，取中間：剛好結束在欄間的一行
+    # （「PACS numbers…」到 303.6）會把最少的位置推到右欄邊緣
+    low = counts.index(min(counts))
+    start = end = low
+    while start > 0 and counts[start - 1] <= counts[low] + COLUMN_SLACK:
+        start -= 1
+    while end < len(counts) - 1 and counts[end + 1] <= counts[low] + COLUMN_SLACK:
+        end += 1
+    gutter = (xs[start] + xs[end]) / 2
+    left = [line for line in lines if line[2] <= gutter]
+    right = [line for line in lines if line[0] >= gutter]
+
+    def beside(line, others):
+        return any(o[1] < line[3] and line[1] < o[3] for o in others)
+    paired = [line for line in left if beside(line, right)] + [line for line in right if beside(line, left)]
+    # 兩邊都要有寫滿半邊的行：表格的項目欄和矩陣欄也會並排，但右邊只是短碎片（Fowles 表 2.1）
+    if sum(1 for line in paired if line[2] <= gutter and line[2] - line[0] >= (gutter - lo) * COLUMN_FULL) < COLUMN_MIN_LINES \
+            or sum(1 for line in paired if line[0] >= gutter and line[2] - line[0] >= (hi - gutter) * COLUMN_FULL) < COLUMN_MIN_LINES:
+        return None
+    if len(paired) < len(lines) * COLUMN_MIN_SHARE:
+        return None
+    # 並排的高度範圍：相鄰並排行相距不到兩行高就連成一段（頁首的「VOLUME 49 … NUMBER 18」自成一小段，
+    # 不會把中間的標題、摘要算進來）
+    heights = sorted(line[3] - line[1] for line in lines)
+    reach, spans = heights[len(heights) // 2] * 2, []
+    for line in sorted(paired, key=lambda line: line[1]):
+        if spans and line[1] <= spans[-1][1] + reach:
+            spans[-1][1] = max(spans[-1][1], line[3])
+        else:
+            spans.append([line[1], line[3]])
+    crossing = [line for line in lines if line[0] < gutter < line[2]
+                and any(top <= (line[1] + line[3]) / 2 <= bottom for top, bottom in spans)]
+    return gutter if len(crossing) <= max(2, len(paired) * COLUMN_MAX_CROSS) else None
+
+
+def _column_of(box, gutter, span: float) -> int:
+    """-1 左欄、1 右欄、0 跨欄（左右都超出欄間 span 以上）；沒有欄間時一律 -1。"""
+    if gutter is None:
+        return -1
+    if gutter - box[0] > span and box[2] - gutter > span:
+        return 0
+    return -1 if (box[0] + box[2]) / 2 < gutter else 1
+
+
+def _column_order(boxes: list, gutter, span: float) -> list:
+    """依閱讀順序排列的索引。單欄依 (y, x)；雙欄時跨欄的項目（標題、摘要、全寬的圖）把頁面切成橫帶，
+    每條橫帶先左欄由上而下、再右欄，接著才是切開橫帶的那一項。"""
+    if gutter is None:
+        return sorted(range(len(boxes)), key=lambda i: (boxes[i][1], boxes[i][0]))
+    sides = [_column_of(box, gutter, span) for box in boxes]
+    separators = sorted((i for i in range(len(boxes)) if sides[i] == 0), key=lambda i: (boxes[i][1], boxes[i][0]))
+    middles = [(boxes[i][1] + boxes[i][3]) / 2 for i in separators]
+    bands = [[] for _ in range(len(separators) + 1)]
+    for i, side in enumerate(sides):
+        if side:
+            center = (boxes[i][1] + boxes[i][3]) / 2
+            bands[sum(1 for m in middles if m <= center)].append(i)
+    order = []
+    for k, band in enumerate(bands):
+        order += sorted(band, key=lambda i: (sides[i], boxes[i][1], boxes[i][0]))
+        if k < len(separators):
+            order.append(separators[k])
+    return order
+
+
+def _page_units(lines: list, regions: list = ()) -> list:
+    """OCR 文字行依閱讀順序整理成的單位：[框, 文字, 行索引, 是否翻譯]。
+
+    要翻譯的行由 _split_paragraphs 分段；公式、圖片、頁首頁尾區塊（LAYOUT_SKIP）裡的行依區塊合成一個
+    不翻譯的單位，沒有任何行的這類區塊也算（全寬的圖要切開橫帶）。順序由 _column_order 決定。
+    """
     if not lines:
         return []
     widths = sorted(line[2] - line[0] for line in lines)
     typical, margin = widths[len(widths) * 3 // 4], min(line[0] for line in lines)  # 公式碎片多時中位數會偏短
-    buckets = {}
-    for line in lines:
+    gutter = _column_gutter(lines)
+    span = (max(line[2] for line in lines) - margin) * COLUMN_SPAN
+    buckets, skipped = {}, {id(r): [r, []] for r in regions if r[4] in LAYOUT_SKIP}
+    for i, line in enumerate(lines):
         region = _region_of(line, regions)
         if region is not None and region[4] in LAYOUT_SKIP:
+            skipped[id(region)][1].append(i)
             continue
-        buckets.setdefault(id(region), []).append(line)
-    groups = [group for bucket in buckets.values() for group in _split_paragraphs(bucket, typical, margin)]
-    groups.sort(key=lambda group: (group[1], group[0]))
-    return [(index, group[:4], group[4]) for index, group in enumerate(groups)]
+        buckets.setdefault(id(region), []).append(i)
+    units = []
+    for bucket in buckets.values():
+        # 區塊內的行也依欄排好再分段：沒有版面資訊時兩欄同高的行依 y 交錯，段落會被切成一行一段；
+        # 摘要最後一行短、只在左半邊，排在摘要的跨欄行之後，照樣併進摘要
+        ordered = [bucket[k] for k in _column_order([lines[i] for i in bucket], gutter, span)]
+        units += [[g[:4], g[4], g[7], True] for g in _split_paragraphs(lines, ordered, typical, margin)]
+    for region, members in skipped.values():
+        members.sort(key=lambda i: (lines[i][1], lines[i][0]))
+        box = list(region[:4])
+        for i in members:  # 行可能超出區塊
+            box = [min(box[0], lines[i][0]), min(box[1], lines[i][1]), max(box[2], lines[i][2]), max(box[3], lines[i][3])]
+        units.append([box, None, members, False])
+    return [units[i] for i in _column_order([u[0] for u in units], gutter, span)]
 
 
-def _split_paragraphs(lines: list, typical: float, margin: float) -> list:
-    """依位置分段：行距太大、首行縮排或上一行提早結束就分段。
+def _group_lines(lines: list, regions: list = ()) -> list:
+    """把 OCR 的文字行併成段落，依閱讀順序（雙欄先左後右，見 _page_units）回傳 (序號, 框, 文字)。
+    有版面分析時先依區塊分開（標題不會併進內文），公式、圖片、頁首頁尾區塊裡的行不翻譯。"""
+    paragraphs = [unit for unit in _page_units(lines, regions) if unit[3]]
+    return [(index, box, text) for index, (box, text, _, _) in enumerate(paragraphs)]
+
+
+def _split_paragraphs(lines: list, members: list, typical: float, margin: float) -> list:
+    """依位置把 lines[members]（已依閱讀順序排好）分段：行距太大、首行縮排或上一行提早結束就分段。
 
     公式的碎片（∂t2、(2.1)）自成一段，否則段落框會往上下延伸，譯文蓋住公式。
     """
-    groups = []  # [x0, y0, x1, y1, 文字, 上一行的右緣, 是否為碎片]
-    for x0, y0, x1, y1, text in sorted(lines, key=lambda line: (line[1], line[0])):
+    groups = []  # [x0, y0, x1, y1, 文字, 上一行的右緣, 是否為碎片, 行索引]
+    for i in members:
+        x0, y0, x1, y1, text = lines[i]
         line_height = y1 - y0
         fragment = x1 - x0 < typical * OCR_FRAGMENT and x0 - margin > line_height * 2
         last = groups[-1] if groups else None
@@ -258,8 +369,9 @@ def _split_paragraphs(lines: list, typical: float, margin: float) -> list:
             last[:4] = [min(last[0], x0), last[1], max(last[2], x1), y1]
             last[4] += "\n" + text
             last[5] = x1
+            last[7].append(i)
         else:
-            groups.append([x0, y0, x1, y1, text, x1, fragment])
+            groups.append([x0, y0, x1, y1, text, x1, fragment, [i]])
     return groups
 
 
@@ -342,17 +454,12 @@ def _is_scan(page) -> bool:
 
 
 def _reading_order(ocr: dict) -> list:
-    """OCR 文字行依段落順序排列的索引（_group_lines 會分欄）。依 y 排序直接寫入的話，
-    MuPDF 會把左右兩欄同一高度的行併成同一段（「were re- The previous work on」）。"""
-    lines, order, used = ocr["lines"], [], set()
-    for _, box, text in _group_lines(lines, ocr["regions"]):
-        members = set(text.split("\n"))
-        for i, line in enumerate(lines):
-            if i not in used and line[4] in members and box[0] - 1 <= line[0] and line[2] <= box[2] + 1 \
-                    and box[1] - 1 <= line[1] and line[3] <= box[3] + 1:
-                order.append(i)
-                used.add(i)
-    return order + [i for i in range(len(lines)) if i not in used]  # 公式、圖、頁首等不分段的行
+    """OCR 文字行依閱讀順序排列的索引（_page_units：雙欄每條橫帶先左欄再右欄，公式與圖說留在原位）。
+    依 y 排序直接寫入的話，MuPDF 會把左右兩欄同一高度的行併成同一段（「were re- The previous work on」），
+    從右欄中間往下拖選也會把整個左欄選進去。"""
+    order = [i for unit in _page_units(ocr["lines"], ocr["regions"]) for i in unit[2]]
+    used = set(order)
+    return order + [i for i in range(len(ocr["lines"])) if i not in used]
 
 
 def _line_pieces(line: list, words: list) -> list:

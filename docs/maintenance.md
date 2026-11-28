@@ -17,7 +17,7 @@
 | 解析引擎 | `convert.make_parser`、`MineruService`（`_start` 鎖定本機模式）、`MarkerService`、`_image_pdf`、`clean_mineru` |
 | 分段載入與跳過 | `DocSession._convert_chunk`、`_load_chunk`、`skipped`；設定 `chunk_timeout_minutes`、`marker_idle_minutes` |
 | 每頁文字與座標 | `rough.page_blocks`（路由 `/api/docs/<名稱>/pages/<頁>`），過濾規則 `_is_translatable` |
-| 掃描頁 OCR | `rough.page_blocks`（`ocr_dir`、回傳 `ocr_lines`）、`_cached_ocr`、`_ocr_lines`、`_layout_regions`、`_region_of`、`_group_lines`、`_split_paragraphs`；`LAYOUT_PRIORITY`、`LAYOUT_SKIP`、`OCR_DPI`、`OCR_LINE_GAP`、`OCR_INDENT`、`OCR_SHORT_LINE`、`OCR_FRAGMENT`；`app._ocr_dir`；前端 `ensureOcrLayer`（`settledPage`）、`renderOcrLayer`、`pageData`（失敗不快取） |
+| 掃描頁 OCR | `rough.page_blocks`（`ocr_dir`、回傳 `ocr_lines`）、`_cached_ocr`、`_ocr_lines`、`_layout_regions`、`_region_of`、`_group_lines`、`_split_paragraphs`、閱讀順序 `_page_units`（`_column_gutter`、`_column_of`、`_column_order`；`COLUMN_SEARCH`、`COLUMN_MIN_LINES`、`COLUMN_FULL`、`COLUMN_SLACK`、`COLUMN_MIN_SHARE`、`COLUMN_MAX_CROSS`、`COLUMN_SPAN`）；`LAYOUT_PRIORITY`、`LAYOUT_SKIP`、`OCR_DPI`、`OCR_LINE_GAP`、`OCR_INDENT`、`OCR_SHORT_LINE`、`OCR_FRAGMENT`；`app._ocr_dir`；前端 `ensureOcrLayer`（`settledPage`）、`renderOcrLayer`、`pageData`（失敗不快取） |
 | 粗翻與每月上限 | `rough.translate`、`library.reserve_chars`、設定 `monthly_chars` |
 | 粗翻用語修正 | `rough._apply_aliases`，讀 `glossary.json` 的 `aliases` |
 | 段落翻譯路由 | `POST /api/docs/<名稱>/translate`：先查細翻，再粗翻 |
@@ -43,7 +43,7 @@ SSE 事件（`/api/docs/<名稱>/events`）：`fine`（page）、`progress`（do
 | 側邊欄與輪詢 | `renderSidebar`（`sideView`：files／history）、`refresh` |
 | 引用跳轉（網址參數） | `readJump`、`jumpTo`、`jumpToPdf`、`markCitation`、`parseBbox`、`holdPosition`；路由 `/api/check-pdf`；`openDoc(name, startPage)`；CSS `.citation-box` |
 | 縮放與渲染 | 前端 `fitPages`（批次寫入、保持 1/3 判斷線位置）、`renderPage`（`renderGen`／`renderTask` 取消舊渲染）、`setZoom`（按鈕，0.1 一階）、滾輪／觸控板縮放的 wheel 處理與 `commitPinch`（手勢中 CSS scale，結束才重排）、`fitOverlay`（二分搜尋放得進框的最大字級，上限為頁高千分比 `overlay_font_max`、下限 `overlay_font_min` px，不用區塊行數）、`lazy` 觀察器 |
-| 重新製作 OCR（覆蓋原始 PDF） | `rough.rebuild_text_layer`、`_is_scan`、`_reading_order`、`_line_pieces`、`_snap_words`（`SNAP_GAP`、`SNAP_RANGE`）、`_regroup_words`、`_rebuilt_pages`（`REBUILT_MARKER`）；前端 `renderOcrLayer`（逐字 pieces）、`PDF_OPTIONS`（cMapUrl）（`SCAN_IMAGE_COVER`、`REBUILD_MAX_PAGES`）；路由 `POST /api/docs/<名稱>/rebuild-ocr`；`/info` 的 `version`；前端 `rebuild-ocr` 按鈕（`ocrArmed`、`ocrRunning`） |
+| 重新製作 OCR（覆蓋原始 PDF） | `rough.rebuild_text_layer`、`_is_scan`、`_reading_order`（`_page_units` 的行索引，雙欄先左後右）、`_line_pieces`、`_snap_words`（`SNAP_GAP`、`SNAP_RANGE`）、`_regroup_words`、`_rebuilt_pages`（`REBUILT_MARKER`）；前端 `renderOcrLayer`（逐字 pieces）、`PDF_OPTIONS`（cMapUrl）（`SCAN_IMAGE_COVER`、`REBUILD_MAX_PAGES`）；路由 `POST /api/docs/<名稱>/rebuild-ocr`；`/info` 的 `version`；前端 `rebuild-ocr` 按鈕（`ocrArmed`、`ocrRunning`） |
 | 書籤與目錄 | `library.list_bookmarks`、`add_bookmark`、`rename_bookmark`、`delete_bookmark`；路由 `/api/docs/<名稱>/bookmarks`、`/api/bookmarks/<id>`；前端 `loadBookmarks`、`loadOutline`、`bookmarkRows`、`outlineRows`、`addBookmark`、`scrollToSpot`；自訂目錄 `library.get_outline`、`save_outline`、`reset_outline`，路由 `/api/docs/<名稱>/outline`，前端 `linkOutline`、`saveOutline`、`editOutline`、`insertOutline`、`outlineHead` |
 | 標記與註解 | `library.list_annotations`、`add_annotation`、`update_annotation`、`delete_annotation`；路由 `/api/docs/<名稱>/annotations`、`/api/annotations/<id>`；前端 `loadAnnotations`、`renderAnnotations`、`selectionRects`、`createAnnotations`、框選的 `setDrawing`／`textInBox`、`showAnnotationMenu`、`annotationRows` |
 | 設定選單與設置 | `showFlyout`、`renderSettings`、`saveSettings`、`loadModels`、`currentMode` |
