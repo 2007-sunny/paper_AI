@@ -10,7 +10,7 @@
 | 文件清單、閱讀狀態、粗翻快取與用量（SQLite） | `library.py`，資料庫 `output/library.db` |
 | 選擇檔案對話框（tkinter 子程序，路由 `/api/pick`） | `picker.pick` |
 | 開啟 PDF | 路由 `POST /api/docs` → `Worker.submit_convert` |
-| 側邊欄工作區（開著的檔案、資料夾） | 路由 `/api/workspace`、`/api/folder`；`library.save_workspace`、`folder_pdfs` |
+| 側邊欄工作區（開著的檔案、資料夾） | 路由 `/api/workspace`、`/api/folder`；`library.update_workspace`（只送增減，伺服器合併）、`folder_pdfs`；分頁之間用 BroadcastChannel `paperai` 通知重新讀取 |
 | 文件命名（同名 PDF 分開、搬走的檔案接回舊資料） | `library.doc_name` |
 | 刪除翻譯資料 | 路由 `DELETE /api/docs/<名稱>` → `Worker.close_document`、`library.delete_document`（拒絕刪除放在翻譯資料夾內的 PDF；粗翻快取依內容共用，不隨文件刪除） |
 | 分段轉檔（文字層損壞時自動 OCR） | `convert.MarkerService`、`text_layer_is_broken`、`CHUNK_PAGES`、`OVERLAP_PAGES`；常駐程序 `marker_server.py`；存在 `output/<名稱>/chunks/<起始頁>.md` |

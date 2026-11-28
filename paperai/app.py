@@ -139,14 +139,15 @@ def save_settings(req: SettingsRequest):
 
 
 class WorkspaceRequest(BaseModel):
-    files: list[str]
-    folders: list[str]
+    open_files: list[str] = []
+    close_files: list[str] = []
+    open_folders: list[str] = []
+    close_folders: list[str] = []
 
 
 @app.post("/api/workspace")
 def save_workspace(req: WorkspaceRequest):
-    library.save_workspace(req.files, req.folders)
-    return {"ok": True}
+    return library.update_workspace(**req.model_dump())
 
 
 @app.get("/api/folder")

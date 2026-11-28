@@ -16,7 +16,7 @@ from . import config
 
 DB_PATH = config.OUTPUT_ROOT / "library.db"
 MAX_PDFS = 2000  # 單次掃描上限，避免開到整顆硬碟時卡住
-_lock = threading.Lock()
+_lock = threading.RLock()  # 讀出、修改、寫回要整段持有（多個分頁同時存設定時不會互相蓋掉）
 
 
 def _connect():
@@ -64,20 +64,28 @@ def _write_state(state: dict) -> None:
 
 
 def save_state(last: str = None, page: int = None, zoom: float = None) -> None:
-    state = load_state()
-    if last is not None:
-        state["last"] = last
-        if page is not None:
-            state["positions"][last] = page
-    if zoom is not None:
-        state["zoom"] = zoom
-    _write_state(state)
+    with _lock:
+        state = load_state()
+        if last is not None:
+            state["last"] = last
+            if page is not None:
+                state["positions"][last] = page
+        if zoom is not None:
+            state["zoom"] = zoom
+        _write_state(state)
 
 
-def save_workspace(files: list, folders: list) -> None:
-    state = load_state()
-    state.update(files=files, folders=folders)
-    _write_state(state)
+def update_workspace(open_files=(), close_files=(), open_folders=(), close_folders=()) -> dict:
+    """側邊欄的檔案與資料夾只送增減，不送整份清單：多個分頁各自的舊清單不會蓋掉別的分頁的變動。"""
+    with _lock:
+        state = load_state()
+        files = [f for f in state["files"] if f not in close_files]
+        folders = [f for f in state["folders"] if f not in close_folders]
+        files += [f for f in dict.fromkeys(open_files) if f not in files]
+        folders += [f for f in dict.fromkeys(open_folders) if f not in folders]
+        state.update(files=files, folders=folders)
+        _write_state(state)
+    return {"files": files, "folders": folders}
 
 
 def translation_settings() -> dict:
@@ -94,18 +102,20 @@ def _write_translation_settings(settings: dict) -> None:
 
 
 def save_translation_settings(changes: dict) -> dict:
-    settings = {**translation_settings(), **changes}
-    _write_translation_settings(settings)
+    with _lock:
+        settings = {**translation_settings(), **changes}
+        _write_translation_settings(settings)
     return settings
 
 
 def save_doc_mode(name: str, mode: str = None) -> dict:
     """單份文件的細翻模式；mode 為 None 時改回跟隨所有文件。"""
-    settings = translation_settings()
-    settings["doc_modes"].pop(name, None)
-    if mode:
-        settings["doc_modes"][name] = mode
-    _write_translation_settings(settings)
+    with _lock:
+        settings = translation_settings()
+        settings["doc_modes"].pop(name, None)
+        if mode:
+            settings["doc_modes"][name] = mode
+        _write_translation_settings(settings)
     return settings
 
 

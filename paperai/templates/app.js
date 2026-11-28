@@ -137,13 +137,22 @@
             notify(`無法連線到本機服務：${e.message}`);
         }
     }
-    function saveWorkspace() {
-        const { files, folders } = app.state;
-        api('/api/workspace', { files, folders }).catch((e) => notify(e.message));
+    // 同時開好幾個分頁時，一個分頁改了設定或側邊欄，其他分頁立刻重新讀取（不必等 15 秒的 refresh）
+    const peers = 'BroadcastChannel' in window ? new BroadcastChannel('paperai') : null;
+    function announce() { peers?.postMessage('changed'); }
+    if (peers) peers.onmessage = () => refresh();
+    // 只送增減（open_files、close_files、open_folders、close_folders），伺服器合併後回傳最新清單；
+    // 送整份清單會讓別的分頁手上的舊清單蓋掉這個分頁的變動
+    async function saveWorkspace(changes) {
+        try {
+            Object.assign(app.state, await api('/api/workspace', changes));
+            announce();
+        } catch (e) { notify(e.message); }
         renderSidebar();
     }
     function keepOpen(name) {
         if (!app.state.files.includes(name)) app.state.files.push(name);
+        saveWorkspace({ open_files: [name] });
     }
     async function loadFolders() {
         await Promise.all(app.state.folders.map(async (folder) => {
@@ -160,7 +169,7 @@
             expanded.has(toggleDir) ? expanded.delete(toggleDir) : expanded.add(toggleDir);
             renderSidebar();
         }
-        if (doc) { keepOpen(doc); saveWorkspace(); openDoc(doc); }
+        if (doc) { keepOpen(doc); openDoc(doc); }
         if (path) {
             try {
                 const { name } = await api('/api/docs', { path });
@@ -175,11 +184,11 @@
                 showEmpty();
                 api('/api/state', { last: '' }).catch(() => {});
             }
-            saveWorkspace();
+            saveWorkspace({ close_files: [closeFile] });
         }
         if (closeFolder) {
             app.state.folders = app.state.folders.filter((f) => f !== closeFolder);
-            saveWorkspace();
+            saveWorkspace({ close_folders: [closeFolder] });
         }
         if (toggleFolder) {
             collapsed.has(toggleFolder) ? collapsed.delete(toggleFolder) : collapsed.add(toggleFolder);
@@ -198,14 +207,13 @@
     $('open-file').addEventListener('click', async () => {
         try {
             const { paths } = await api('/api/pick', { kind: 'pdf' });
-            let name = null;
-            for (const path of paths) {
-                name = (await api('/api/docs', { path })).name;
-                keepOpen(name);
-            }
+            const names = [];
+            for (const path of paths) names.push((await api('/api/docs', { path })).name);
+            const name = names.at(-1);
             if (!name) return;
-            await api('/api/workspace', { files: app.state.files, folders: app.state.folders });
+            await api('/api/workspace', { open_files: names });
             await refresh();
+            announce();
             openDoc(name);
         } catch (e) { notify(e.message); }
     });
@@ -214,7 +222,7 @@
             const { paths } = await api('/api/pick', { kind: 'folder' });
             if (!paths.length || app.state.folders.includes(paths[0])) return;
             app.state.folders.push(paths[0]);
-            saveWorkspace();
+            await saveWorkspace({ open_folders: [paths[0]] });
             loadFolders();
         } catch (e) { notify(e.message); }
     });
@@ -250,6 +258,7 @@
     async function saveSettings(changes, url = '/api/settings') {
         try {
             app.settings = await api(url, changes);
+            announce();
             lastReported = null;  // 重新回報目前頁，新的模式與預先頁數才會生效
             reportPosition();
             if ('overlay_font_max' in changes || 'overlay_font_min' in changes) pagesBox.querySelectorAll('.overlay').forEach(fitOverlay);
@@ -407,6 +416,7 @@
             if (current?.name === name) showEmpty();
             notify('已刪除翻譯資料，原始 PDF 保留');
             await refresh();
+            announce();
         } catch (e) { notify(e.message); }
         endDelete();
     });
@@ -1616,7 +1626,6 @@
         holdPosition = name;
         if (current?.name !== name) {
             keepOpen(name);
-            saveWorkspace();
             await openDoc(name, index);
         }
         if (current?.name !== name || !current.pages.length) return;
@@ -1648,8 +1657,7 @@
         const jump = readJump();
         if (jump) { await (jump.name ? jumpTo(jump) : jumpToPdf(jump)); return; }  // 兩者都有時以 doc 為準
         if (app.docs.some((d) => d.name === app.state.last && d.has_pdf)) {
-            keepOpen(app.state.last);  // 上次從資料夾開的文件也要出現在清單
-            saveWorkspace();
+            if (!app.state.files.includes(app.state.last)) keepOpen(app.state.last);  // 上次從資料夾開的文件也要出現在清單
             openDoc(app.state.last);
         }
     })();
