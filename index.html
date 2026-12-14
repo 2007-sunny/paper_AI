@@ -557,6 +557,14 @@ document.addEventListener('keydown', e => {
 });
 
 renderDocs();
+
+// GitHub Pages 讓瀏覽器快取 10 分鐘；開啟時繞過快取比對版本，有新版就換到帶版本號的網址（不會讀到舊快取）
+// 在 claude.ai Artifact 裡 fetch 會被擋，直接略過
+const VERSION = '2026-12-14b';
+fetch(location.pathname, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
+  const m = t.match(/const VERSION = '([^']+)'/);
+  if (m && m[1] !== VERSION && !cur) location.replace(location.pathname + '?v=' + encodeURIComponent(m[1]));
+}).catch(() => {});
 }
 </script>
 </body>
