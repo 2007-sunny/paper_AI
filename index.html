@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PaperAI 手機閱讀</title>
-<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機或平板選一個或多個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以跳頁、兩指縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
+<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機或平板選一個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以跳頁、兩指縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700&display=swap">
 <style>
@@ -116,7 +116,7 @@ button{cursor:pointer}
       <div>
         <h1>PaperAI 手機閱讀</h1>
         <p>從手機或平板選一個 PDF，在這裡直接閱讀。檔案只留在這台裝置，不會上傳。</p>
-        <label class="pick"><input id="file" type="file" accept="application/pdf,.pdf" multiple>選擇 PDF 檔（可多選）</label>
+        <label class="pick"><input id="file" type="file" accept="application/pdf,.pdf">選擇 PDF 檔</label>
         <p id="msg" hidden></p>
       </div>
       <div class="sheet" aria-hidden="true"></div>
@@ -138,7 +138,7 @@ button{cursor:pointer}
         <button id="tabBm" role="tab" aria-selected="false">書籤</button>
       </div>
       <div id="list" class="list"></div>
-      <div id="docsFoot" class="panel-foot" hidden><label class="pick-side"><input id="file2" type="file" accept="application/pdf,.pdf" multiple>加入其他 PDF（可多選）</label></div>
+      <div id="docsFoot" class="panel-foot" hidden><label class="pick-side"><input id="file2" type="file" accept="application/pdf,.pdf">開啟其他 PDF</label></div>
       <div id="bmFoot" class="panel-foot" hidden><button id="addBm" class="wide">把目前這頁加入書籤</button></div>
       <label class="opt" for="pinchOn"><span>兩指縮放</span><input id="pinchOn" type="checkbox" role="switch"></label>
     </div>
@@ -255,27 +255,10 @@ async function openRecent(id) {
   openDoc(blob, d.name);
 }
 function showMsg(t) { $('msg').textContent = t; $('msg').hidden = !t; }
-// iOS 不能選資料夾，但檔案選擇器可以按「選取」一次勾好幾個：全部存進清單，開第一個
-async function addFiles(files) {
-  const pdfs = [...files].filter(f => /\.pdf$/i.test(f.name) || f.type === 'application/pdf');
-  if (!pdfs.length) { toast('沒有選到 PDF'); return; }
-  const now = Date.now();
-  let failed = 0;
-  for (const [i, f] of pdfs.slice(1).entries()) {
-    const id = f.name + '|' + f.size, list = docs();
-    progress((i + 1) / pdfs.length * 0.9);
-    if (list.some(x => x.id === id)) continue;
-    try { await saveFile(id, f); } catch { failed++; continue; }
-    setDocs([...docs(), { id, name: f.name, size: f.size, opened: now - 1 - i, pages: 0, page: 0, y: 0, zoom: 1 }]);
-  }
-  if (pdfs.length > 1) toast(failed ? `已加入 ${pdfs.length - failed} 個，${failed} 個因空間不足沒有存下` : `已加入 ${pdfs.length} 個檔案`);
-  if (!$('reader').hidden && !wide.matches) $('drawer').hidden = true;
-  await openDoc(pdfs[0], pdfs[0].name);
-}
 for (const inp of [$('file'), $('file2')]) inp.addEventListener('change', e => {
-  const fs = [...e.target.files];
+  const f = e.target.files[0];
   e.target.value = '';
-  if (fs.length) addFiles(fs);
+  if (f) openDoc(f, f.name);
 });
 
 let toastTimer;
@@ -662,7 +645,7 @@ renderDocs();
 
 // GitHub Pages 讓瀏覽器快取 10 分鐘；開啟時繞過快取比對版本，有新版就換到帶版本號的網址（不會讀到舊快取）
 // 在 claude.ai Artifact 裡 fetch 會被擋，直接略過
-const VERSION = '2026-12-14e';
+const VERSION = '2026-12-14f';
 fetch(location.pathname, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
   const m = t.match(/const VERSION = '([^']+)'/);
   if (m && m[1] !== VERSION && !cur) location.replace(location.pathname + '?v=' + encodeURIComponent(m[1]));
