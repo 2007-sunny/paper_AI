@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PaperAI 手機閱讀</title>
-<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機選一個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以跳頁、縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
+<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機選一個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以跳頁、縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700&display=swap">
 <style>
@@ -47,7 +47,8 @@ button{cursor:pointer}
 #msg{color:var(--danger);margin:12px 0 0}
 
 /* 閱讀 */
-#reader{height:100%;display:flex;flex-direction:column}
+#reader{height:100%;display:flex}
+.col{flex:1;display:flex;flex-direction:column}
 .bar{flex:none;display:flex;align-items:center;gap:2px;padding:4px max(4px,env(safe-area-inset-left,0px));background:var(--panel);border-bottom:1px solid var(--line)}
 .bar button{min-width:44px;min-height:44px;border:0;border-radius:8px;background:none;padding:0 10px;font-size:15px;white-space:nowrap}
 .bar button:active,.bar button[aria-pressed=true]{background:var(--active)}
@@ -65,8 +66,10 @@ button{cursor:pointer}
 .page.bm::after{content:"";position:absolute;top:0;right:14px;width:16px;height:24px;background:var(--accent);clip-path:polygon(0 0,100% 0,100% 100%,50% 75%,0 100%)}
 
 /* 抽屜 */
-#drawer{position:fixed;inset:0;z-index:10;display:flex;justify-content:flex-end;background:rgba(0,0,0,.35)}
-.panel{width:min(420px,88vw);height:100%;background:var(--panel);display:flex;flex-direction:column;box-shadow:-2px 0 12px rgba(0,0,0,.3)}
+#drawer{position:fixed;inset:0;z-index:10;display:flex;background:rgba(0,0,0,.35)}
+.panel{width:min(420px,88vw);height:100%;background:var(--panel);display:flex;flex-direction:column;box-shadow:2px 0 12px rgba(0,0,0,.3);padding-left:env(safe-area-inset-left,0px)}
+/* iPad 等寬螢幕：側邊欄固定在左邊，和電腦版一樣，選了項目也不收起 */
+@media(min-width:900px){#drawer{position:static;z-index:auto;background:none;flex:none;width:300px}.panel{width:100%;box-shadow:none;border-right:1px solid var(--line)}}
 .tabs{display:flex;border-bottom:1px solid var(--line)}
 .tabs button{flex:1;min-height:48px;border:0;background:none;border-bottom:3px solid transparent;font-weight:700;color:var(--muted)}
 .tabs button[aria-selected=true]{color:var(--ink);border-color:var(--accent)}
@@ -76,6 +79,10 @@ button{cursor:pointer}
 .item .t{flex:1;overflow-wrap:anywhere}
 .item .p{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
 .item.off{color:var(--muted)}
+.item.here{background:var(--active);font-weight:700}
+.item .t small{display:block;color:var(--muted);font-size:13px;font-weight:400}
+.pick-side{display:flex;align-items:center;justify-content:center;width:100%;min-height:46px;border-radius:10px;background:var(--accent);color:#fff;font-weight:700;cursor:pointer}
+.pick-side input{position:absolute;width:1px;height:1px;opacity:0}
 .row{display:flex;align-items:center}
 .row .item{flex:1}
 .row .x{border:0;background:none;min-width:48px;min-height:44px;color:var(--muted);font-size:18px}
@@ -102,7 +109,7 @@ button{cursor:pointer}
     <div class="hero-row">
       <div>
         <h1>PaperAI 手機閱讀</h1>
-        <p>從手機選一個 PDF，在這裡直接閱讀。檔案只留在這支手機，不會上傳。</p>
+        <p>從手機或平板選一個 PDF，在這裡直接閱讀。檔案只留在這台裝置，不會上傳。</p>
         <label class="pick"><input id="file" type="file" accept="application/pdf,.pdf">選擇 PDF 檔</label>
         <p id="msg" hidden></p>
       </div>
@@ -112,32 +119,35 @@ button{cursor:pointer}
   <section class="recent">
     <h2>最近讀過</h2>
     <div id="docs"><p class="empty">還沒有開過文件。</p></div>
-    <p class="note">最近讀過的文件會存在這支手機的瀏覽器裡，下次不必重新選檔。書籤、讀到哪裡也只存在這支手機，不會和電腦上的 PaperAI 同步。</p>
+    <p class="note">最近讀過的文件會存在這台裝置的瀏覽器裡，下次不必重新選檔。書籤、讀到哪裡也只存在這台裝置，不會和電腦上的 PaperAI 同步。</p>
   </section>
 </main>
 
 <section id="reader" hidden>
+  <div id="drawer" hidden>
+    <div class="panel" role="dialog" aria-label="側邊欄">
+      <div class="tabs" role="tablist">
+        <button id="tabDocs" role="tab" aria-selected="false">文件</button>
+        <button id="tabToc" role="tab" aria-selected="true">目錄</button>
+        <button id="tabBm" role="tab" aria-selected="false">書籤</button>
+      </div>
+      <div id="list" class="list"></div>
+      <div id="docsFoot" class="panel-foot" hidden><label class="pick-side"><input id="file2" type="file" accept="application/pdf,.pdf">開啟其他 PDF</label></div>
+      <div id="bmFoot" class="panel-foot" hidden><button id="addBm" class="wide">把目前這頁加入書籤</button></div>
+    </div>
+  </div>
+  <div class="col">
   <div class="bar">
+    <button id="menuBtn" aria-label="側邊欄">☰</button>
     <button id="back" aria-label="回到文件列表">‹ 文件</button>
     <span id="title"></span>
     <button id="zoomOut" aria-label="縮小">－</button>
     <button id="zoomIn" aria-label="放大">＋</button>
     <button id="pageBtn" aria-label="跳到指定頁">1 / 1</button>
-    <button id="menuBtn" aria-label="目錄與書籤">☰</button>
   </div>
   <div id="scroller"><div id="pages"></div></div>
-</section>
-
-<div id="drawer" hidden>
-  <div class="panel" role="dialog" aria-label="目錄與書籤">
-    <div class="tabs" role="tablist">
-      <button id="tabToc" role="tab" aria-selected="true">目錄</button>
-      <button id="tabBm" role="tab" aria-selected="false">書籤</button>
-    </div>
-    <div id="list" class="list"></div>
-    <div id="bmFoot" class="panel-foot" hidden><button id="addBm" class="wide">把目前這頁加入書籤</button></div>
   </div>
-</div>
+</section>
 
 <div id="jump" hidden>
   <form id="jumpForm">
@@ -214,12 +224,7 @@ function renderDocs() {
 $('docs').addEventListener('click', async e => {
   const open = e.target.closest('.doc-open'), del = e.target.closest('.doc-del');
   if (open) {
-    const id = open.dataset.id;
-    let blob = null;
-    try { blob = await loadFile(id); } catch {}
-    const d = docs().find(x => x.id === id);
-    if (!blob) { showMsg(`手機上找不到「${d ? d.name : ''}」的檔案了，請重新選擇一次。`); return; }
-    openDoc(blob, d.name);
+    openRecent(open.dataset.id);
   } else if (del) {
     if (!del.classList.contains('armed')) {
       del.classList.add('armed'); del.textContent = '確定？';
@@ -231,11 +236,18 @@ $('docs').addEventListener('click', async e => {
     store.del('paperai-m:bm:' + id);
     try { await dropFile(id); } catch {}
     renderDocs();
-    toast('已從這支手機移除（原始檔案不受影響）');
+    toast('已從這台裝置移除（原始檔案不受影響）');
   }
 });
+async function openRecent(id) {
+  let blob = null;
+  try { blob = await loadFile(id); } catch {}
+  const d = docs().find(x => x.id === id);
+  if (!blob) { const t = `這台裝置上找不到「${d ? d.name : ''}」的檔案了，請重新選擇一次。`; showMsg(t); toast(t); return; }
+  openDoc(blob, d.name);
+}
 function showMsg(t) { $('msg').textContent = t; $('msg').hidden = !t; }
-$('file').addEventListener('change', e => {
+for (const inp of [$('file'), $('file2')]) inp.addEventListener('change', e => {
   const f = e.target.files[0];
   e.target.value = '';
   if (f) openDoc(f, f.name);
@@ -279,6 +291,7 @@ async function openDoc(blob, name) {
   cur = { id, name, pdf, sizes: Array(pdf.numPages).fill([v.width, v.height]), zoom: meta.zoom || 1, holders: [], page: 0, outline: null };
   $('title').textContent = name;
   $('home').hidden = true; $('reader').hidden = false;
+  setSide(wide.matches && store.get('paperai-m:side', true));
   buildPages();
   scrollToPage(meta.page, meta.y);
   progress(1);
@@ -389,6 +402,7 @@ function onScroll() {
   const [p] = position();
   if (p !== cur.page) { cur.page = p; freeFar(); }
   $('pageBtn').textContent = `${p + 1} / ${cur.holders.length}`;
+  markHere();
   clearTimeout(saveTimer); saveTimer = setTimeout(savePos, 400);
 }
 $('scroller').addEventListener('scroll', onScroll, { passive: true });
@@ -464,19 +478,44 @@ async function outline() {
   return out;
 }
 
+const wide = matchMedia('(min-width: 900px)');
+function setSide(open) {
+  $('drawer').hidden = !open;
+  if (open) showList();
+}
+function closeIfNarrow() { if (!wide.matches) $('drawer').hidden = true; }
+wide.addEventListener('change', () => { if (cur) setSide(wide.matches && store.get('paperai-m:side', true)); });
+
+function markHere() {
+  if ($('drawer').hidden || tab !== 'toc' || !cur || !cur.outline) return;
+  let here = -1;
+  cur.outline.forEach((t, i) => { if (t.page != null && t.page <= cur.page) here = i; });
+  for (const el of $('list').querySelectorAll('.item.here')) if (+el.dataset.i !== here) el.classList.remove('here');
+  const el = $('list').querySelector(`.item[data-i="${here}"]`);
+  if (el && !el.classList.contains('here')) { el.classList.add('here'); el.scrollIntoView({ block: 'nearest' }); }
+}
+
 async function showList() {
-  $('tabToc').setAttribute('aria-selected', tab === 'toc');
-  $('tabBm').setAttribute('aria-selected', tab === 'bm');
+  if (!cur) return;
+  for (const [k, id] of [['docs', 'tabDocs'], ['toc', 'tabToc'], ['bm', 'tabBm']]) $(id).setAttribute('aria-selected', tab === k);
   $('bmFoot').hidden = tab !== 'bm';
+  $('docsFoot').hidden = tab !== 'docs';
   const list = $('list');
-  if (tab === 'toc') {
+  if (tab === 'docs') {
+    const ds = docs().sort((a, b) => b.opened - a.opened);
+    list.innerHTML = ds.map(d => `
+      <button class="item${d.id === cur.id ? ' here' : ''}" data-k="doc" data-id="${esc(d.id)}">
+        <span class="t">${esc(d.name)}<small>讀到第 ${esc((d.page || 0) + 1)} 頁${d.pages ? ' / ' + esc(d.pages) : ''}</small></span>
+      </button>`).join('');
+  } else if (tab === 'toc') {
     list.innerHTML = '<p class="empty">讀取目錄中…</p>';
-    const toc = await outline();
-    if (tab !== 'toc') return;
+    const doc = cur, toc = await outline();
+    if (tab !== 'toc' || doc !== cur) return;
     list.innerHTML = toc.length ? toc.map((t, i) => `
       <button class="item${t.page == null ? ' off' : ''}" data-k="toc" data-i="${i}" style="padding-left:${14 + Math.min(t.depth, 5) * 16}px"${t.page == null ? ' disabled' : ''}>
         <span class="t">${esc(t.title)}</span><span class="p">${t.page == null ? '' : esc(t.page + 1)}</span>
       </button>`).join('') : '<p class="empty">這個 PDF 沒有內建目錄。</p>';
+    markHere();
   } else {
     const bms = bookmarks().sort((a, b) => a.page - b.page || a.y - b.y);
     list.innerHTML = bms.length ? bms.map(b => `
@@ -486,8 +525,13 @@ async function showList() {
       </div>`).join('') : '<p class="empty">還沒有書籤。</p>';
   }
 }
-$('menuBtn').onclick = () => { $('drawer').hidden = false; showList(); };
+$('menuBtn').onclick = () => {
+  const open = $('drawer').hidden;
+  if (wide.matches) store.set('paperai-m:side', open);
+  setSide(open);
+};
 $('drawer').addEventListener('click', e => { if (e.target === $('drawer')) $('drawer').hidden = true; });
+$('tabDocs').onclick = () => { tab = 'docs'; showList(); };
 $('tabToc').onclick = () => { tab = 'toc'; showList(); };
 $('tabBm').onclick = () => { tab = 'bm'; showList(); };
 $('list').addEventListener('click', e => {
@@ -495,9 +539,10 @@ $('list').addEventListener('click', e => {
   if (del) { setBookmarks(bookmarks().filter(b => String(b.at) !== del.dataset.del)); showList(); return; }
   const it = e.target.closest('.item');
   if (!it || it.disabled) return;
+  if (it.dataset.k === 'doc') { if (it.dataset.id !== cur.id) { savePos(); openRecent(it.dataset.id); } closeIfNarrow(); return; }
   if (it.dataset.k === 'toc') { const t = cur.outline[+it.dataset.i]; scrollToPage(t.page, t.y); }
   else scrollToPage(+it.dataset.p, +it.dataset.y);
-  $('drawer').hidden = true;
+  closeIfNarrow();
 });
 $('addBm').onclick = () => {
   const [p, y] = position();
@@ -508,7 +553,7 @@ $('addBm').onclick = () => {
   showList();
 };
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') { $('drawer').hidden = true; $('jump').hidden = true; }
+  if (e.key === 'Escape') { closeIfNarrow(); $('jump').hidden = true; }
 });
 
 renderDocs();
