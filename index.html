@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PaperAI 手機閱讀</title>
-<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機或平板選一個或多個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以跳頁、縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
+<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機或平板選一個或多個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以跳頁、兩指縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700&display=swap">
 <style>
@@ -54,8 +54,8 @@ button{cursor:pointer}
 .bar button:active,.bar button[aria-pressed=true]{background:var(--active)}
 #title{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;color:var(--muted);padding:0 4px}
 #pageBtn{font-variant-numeric:tabular-nums;font-weight:700}
-#scroller{flex:1;position:relative;overflow:auto;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
-#pages{padding:8px 0 40vh;margin:0 auto}
+#scroller{flex:1;position:relative;overflow:auto;touch-action:pan-x pan-y;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+#pages{transform-origin:0 0;padding:8px 0 40vh;margin:0 auto}
 .page{position:relative;margin:0 auto 8px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .page canvas{position:absolute;inset:0;width:100%;height:100%}
 .textLayer{position:absolute;inset:0;overflow:clip;line-height:1;-webkit-text-size-adjust:none;text-size-adjust:none;z-index:1}
@@ -166,8 +166,9 @@ button{cursor:pointer}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
-const ZOOMS = [1, 1.25, 1.5, 2, 2.5, 3];
-const KEEP = 4; // 目前頁前後保留幾頁的畫面，其餘釋放記憶體
+const ZOOMS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 4];
+const ZMIN = 0.4, ZMAX = 4;
+const keep = () => cur && cur.zoom > 1.5 ? 2 : 4; // 目前頁前後保留幾頁的畫面，其餘釋放記憶體；放大時每頁畫布大，少留幾頁
 
 // ---- 手機上的儲存（可能不能用，一律包 try） ----
 const store = {
@@ -350,7 +351,7 @@ async function renderPage(i) {
     const base = page.getViewport({ scale: 1 }), cssW = h.clientWidth;
     fixSize(i, base.width, base.height);
     let scale = cssW / base.width * Math.min(window.devicePixelRatio || 1, 2);
-    const maxPx = 5e6; // 手機的畫布上限，太大會整片空白
+    const maxPx = 8e6; // 畫布像素上限：iOS 畫布總記憶體有限，超過會整片空白
     if (base.width * base.height * scale * scale > maxPx) scale = Math.sqrt(maxPx / (base.width * base.height));
     const vp = page.getViewport({ scale }), c = document.createElement('canvas');
     c.width = Math.floor(vp.width); c.height = Math.floor(vp.height);
@@ -387,7 +388,7 @@ function fixSize(i, w, hgt) {
 
 function freeFar() {
   for (const [i, h] of cur.holders.entries()) {
-    if (Math.abs(i - cur.page) > KEEP && h.dataset.r) {
+    if (Math.abs(i - cur.page) > keep() && h.dataset.r) {
       h.querySelector('canvas')?.remove(); h.querySelector('.textLayer')?.remove(); delete h.dataset.r; h.gen = (h.gen || 0) + 1;
       io.unobserve(h); io.observe(h);
     }
@@ -425,19 +426,86 @@ function onScroll() {
 $('scroller').addEventListener('scroll', onScroll, { passive: true });
 document.addEventListener('visibilitychange', () => { if (document.hidden) savePos(); });
 
-function setZoom(dir) {
-  const i = ZOOMS.indexOf(cur.zoom), n = ZOOMS[Math.max(0, Math.min(ZOOMS.length - 1, (i < 0 ? 0 : i) + dir))];
-  if (n === cur.zoom) return;
-  const [p, y] = position(), sc = $('scroller'), frac = sc.scrollWidth > sc.clientWidth ? sc.scrollLeft / (sc.scrollWidth - sc.clientWidth) : 0.5;
-  cur.zoom = n;
-  buildPages();
-  scrollToPage(p, y);
-  sc.scrollLeft = (sc.scrollWidth - sc.clientWidth) * frac;
-  toast(`${Math.round(n * 100)}%`);
+// 縮放：以畫面上一點（手指中點、滑鼠位置或畫面中央）為準，縮放後同一點仍在原位
+function anchorAt(cx, cy) {
+  const sc = $('scroller'), r = sc.getBoundingClientRect();
+  const x = sc.scrollLeft + cx - r.left, y = sc.scrollTop + cy - r.top, hs = cur.holders;
+  let lo = 0, hi = hs.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (hs[m].offsetTop <= y) lo = m; else hi = m - 1; }
+  const h = hs[lo];
+  return { i: lo, fx: (x - h.offsetLeft) / h.offsetWidth, fy: (y - h.offsetTop) / h.offsetHeight };
+}
+function applyZoom(z, a, cx, cy) {
+  z = Math.max(ZMIN, Math.min(ZMAX, z));
+  const sc = $('scroller'), r = sc.getBoundingClientRect();
+  $('pages').style.transform = '';
+  if (Math.abs(z - cur.zoom) > 0.005) { cur.zoom = Math.round(z * 100) / 100; buildPages(); }
+  const h = cur.holders[a.i];
+  sc.scrollLeft = h.offsetLeft + a.fx * h.offsetWidth - (cx - r.left);
+  sc.scrollTop = h.offsetTop + a.fy * h.offsetHeight - (cy - r.top);
+  onScroll();
   savePos();
+}
+function setZoom(dir) {
+  const z = cur.zoom, n = dir > 0 ? ZOOMS.find(v => v > z + 0.01) : [...ZOOMS].reverse().find(v => v < z - 0.01);
+  if (n == null) return;
+  const r = $('scroller').getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 3;
+  applyZoom(n, anchorAt(cx, cy), cx, cy);
+  toast(`${Math.round(cur.zoom * 100)}%`);
 }
 $('zoomIn').onclick = () => setZoom(1);
 $('zoomOut').onclick = () => setZoom(-1);
+
+// 手勢進行中只對 #pages 加 transform（不重畫），放開後才換算成真正的縮放比例並重畫
+let pinch = null;
+function pinchStart(cx, cy) {
+  const sc = $('scroller'), pg = $('pages'), r = sc.getBoundingClientRect();
+  pinch = { z0: cur.zoom, s: 1, a: anchorAt(cx, cy), cx0: cx, cy0: cy, cx, cy,
+    ox: sc.scrollLeft + cx - r.left - pg.offsetLeft, oy: sc.scrollTop + cy - r.top - pg.offsetTop };
+  pg.style.transformOrigin = `${pinch.ox}px ${pinch.oy}px`;
+}
+function pinchMove(s, cx, cy) {
+  if (!pinch) return;
+  pinch.s = Math.max(ZMIN / pinch.z0, Math.min(ZMAX / pinch.z0, s));
+  pinch.cx = cx; pinch.cy = cy;
+  $('pages').style.transform = `translate(${cx - pinch.cx0}px, ${cy - pinch.cy0}px) scale(${pinch.s})`;
+}
+function pinchEnd() {
+  if (!pinch) return;
+  const p = pinch; pinch = null;
+  applyZoom(p.z0 * p.s, p.a, p.cx, p.cy);
+}
+const tdist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+const tmid = t => [(t[0].clientX + t[1].clientX) / 2, (t[0].clientY + t[1].clientY) / 2];
+let d0 = 0;
+$('scroller').addEventListener('touchstart', e => {
+  if (e.touches.length !== 2 || !cur) return;
+  e.preventDefault();
+  d0 = tdist(e.touches) || 1;
+  pinchStart(...tmid(e.touches));
+}, { passive: false });
+$('scroller').addEventListener('touchmove', e => {
+  if (!pinch || e.touches.length !== 2) return;
+  e.preventDefault();
+  pinchMove(tdist(e.touches) / d0, ...tmid(e.touches));
+}, { passive: false });
+const touchDone = e => { if (pinch && e.touches.length < 2) pinchEnd(); };
+$('scroller').addEventListener('touchend', touchDone);
+$('scroller').addEventListener('touchcancel', touchDone);
+
+// 觸控板雙指縮放與 Ctrl+滾輪：瀏覽器送成 ctrlKey 的 wheel；Safari 的觸控板送 gesture 事件
+let wheelTimer;
+$('scroller').addEventListener('wheel', e => {
+  if (!e.ctrlKey || !cur) return;
+  e.preventDefault();
+  if (!pinch) pinchStart(e.clientX, e.clientY);
+  pinchMove(pinch.s * Math.exp(-e.deltaY / 100), e.clientX, e.clientY);
+  clearTimeout(wheelTimer); wheelTimer = setTimeout(pinchEnd, 200);
+}, { passive: false });
+let g0 = null;
+$('scroller').addEventListener('gesturestart', e => { e.preventDefault(); if (cur && !pinch) { pinchStart(e.clientX, e.clientY); g0 = pinch; } });
+$('scroller').addEventListener('gesturechange', e => { e.preventDefault(); if (pinch && pinch === g0) pinchMove(e.scale, e.clientX, e.clientY); });
+$('scroller').addEventListener('gestureend', e => { e.preventDefault(); if (pinch && pinch === g0) pinchEnd(); g0 = null; });
 $('back').onclick = () => { closeDoc(); $('reader').hidden = true; $('home').hidden = false; renderDocs(); };
 
 let resizeTimer, lastW = 0;
@@ -577,7 +645,7 @@ renderDocs();
 
 // GitHub Pages 讓瀏覽器快取 10 分鐘；開啟時繞過快取比對版本，有新版就換到帶版本號的網址（不會讀到舊快取）
 // 在 claude.ai Artifact 裡 fetch 會被擋，直接略過
-const VERSION = '2026-12-14c';
+const VERSION = '2026-12-14d';
 fetch(location.pathname, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
   const m = t.match(/const VERSION = '([^']+)'/);
   if (m && m[1] !== VERSION && !cur) location.replace(location.pathname + '?v=' + encodeURIComponent(m[1]));
