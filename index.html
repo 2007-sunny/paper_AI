@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PaperAI 手機閱讀</title>
-<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機或平板選一個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以建立多層資料夾並長按拖曳文件與資料夾分類、跳頁、兩指縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
+<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機或平板選一個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。首頁是像檔案總管的多層資料夾，可長按拖曳文件與資料夾分類，閱讀時側邊欄列出同一資料夾的檔案、跳頁、兩指縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700&display=swap">
 <style>
@@ -66,6 +66,21 @@ button{cursor:pointer}
 .fold.drop,[data-doc].drop{background:var(--active);outline:2px dashed var(--accent);outline-offset:-2px}
 [data-doc],.fold{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
 .fold.ins{box-shadow:0 -3px 0 var(--accent)}
+.crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:2px;margin:0 0 8px;font-size:15px}
+.crumb{border:0;background:none;min-height:40px;padding:0 8px;border-radius:8px;font-weight:700;color:var(--accent)}
+.crumb:last-child{color:var(--ink)}
+.crumb.drop{background:var(--active);outline:2px dashed var(--accent);outline-offset:-2px}
+.crumbs .sep{color:var(--muted)}
+.ex-bar{display:flex;gap:8px;margin-bottom:8px}
+.ex-bar button{min-height:44px}
+.up{border:1px solid var(--line);background:var(--panel);border-radius:10px;padding:0 14px}
+.fold-row{background:var(--panel);border:1px solid var(--line);margin:0 0 8px}
+.ficon{flex:none;width:22px;height:16px;border-radius:2px 4px 4px 4px;background:var(--accent);opacity:.85;position:relative;margin-top:3px}
+.ficon::before{content:"";position:absolute;left:0;top:-4px;width:10px;height:5px;border-radius:2px 2px 0 0;background:inherit}
+.fold-row .fold-t{padding:0 12px}
+.fold-row .go{margin-left:auto;color:var(--muted);font-weight:400}
+.side-folder{display:flex;align-items:center;gap:10px;padding:8px 6px 10px;font-weight:700;border-bottom:1px solid var(--line);margin-bottom:6px}
+.side-folder small{display:block;color:var(--muted);font-weight:400;font-size:13px}
 .ins-after{box-shadow:0 3px 0 var(--accent)}
 .dragging{opacity:.35}
 .ghost{position:fixed;z-index:20;pointer-events:none;margin:0;opacity:.92;box-shadow:0 8px 24px rgba(0,0,0,.3);background:var(--panel);border-radius:10px}
@@ -152,7 +167,7 @@ button{cursor:pointer}
   </section>
   <section class="recent">
     <div id="docs"><p class="empty">還沒有開過文件。</p></div>
-    <p class="note">最近讀過的文件會存在這台裝置的瀏覽器裡，下次不必重新選檔。書籤、讀到哪裡也只存在這台裝置，不會和電腦上的 PaperAI 同步。</p>
+    <p class="note">開過的文件和資料夾都存在這台裝置的瀏覽器裡，下次不必重新選檔。書籤、讀到哪裡也只存在這台裝置，不會和電腦上的 PaperAI 同步。</p>
   </section>
 </main>
 
@@ -279,40 +294,57 @@ function docRow(d, kind) {
     </div>`;
 }
 
-function libraryHTML(kind) {
-  const fs = folders(), ids = new Set(fs.map(f => f.id));
-  const ds = docs().sort((a, b) => b.opened - a.opened);
-  const inFolder = id => ds.filter(d => d.folder === id);
-  const loose = ds.filter(d => !d.folder || !ids.has(d.folder));
-  const total = id => inFolder(id).length + childrenOf(fs, id).reduce((n, c) => n + total(c.id), 0);
-  const head = kind === 'side'
-    ? `<button class="lib-new" data-act="new" data-id="">＋ 新增資料夾</button>`
-    : `<div class="lib-head"><h2>我的文件</h2><button class="lib-new" data-act="new" data-id="">＋ 新增資料夾</button></div>`;
-  const form = pid => ui.creating === pid ? `
-    <form class="newf" data-form="new" data-parent="${esc(pid)}"><input id="newFolder_${kind}" value="新資料夾" maxlength="40" aria-label="資料夾名稱"><button>建立</button><button type="button" data-act="cancel">取消</button></form>` : '';
-  const folderHTML = f => {
-    const list = inFolder(f.id), subs = childrenOf(fs, f.id), fid = esc(f.id), open = f.open !== false;
+// 首頁是檔案總管：一次只看一個資料夾（ui.dir，null 是最上層），點資料夾進去、點路徑回上層
+const byName = (a, b) => a.name.localeCompare(b.name, 'zh-Hant', { numeric: true });
+ui.dir = store.get('paperai-m:dir', null);
+function setDir(id) { ui.dir = id || null; ui.menu = null; ui.renaming = null; ui.creating = null; store.set('paperai-m:dir', ui.dir); }
+function folderPath(fs, id) { const p = []; for (let x = id, n = 0; x && n < 100; x = parentOf(fs, x), n++) p.unshift(fs.find(f => f.id === x)); return p; }
+function docsIn(fs, id) { // 這個資料夾裡的文件（資料夾不見了的文件算在最上層）
+  const ids = new Set(fs.map(f => f.id));
+  return docs().filter(d => (d.folder && ids.has(d.folder) ? d.folder : null) === id).sort(byName);
+}
+
+function explorerHTML() {
+  const fs = folders();
+  if (ui.dir && !fs.some(f => f.id === ui.dir)) setDir(null);
+  const dir = ui.dir, path = folderPath(fs, dir);
+  const total = id => docsIn(fs, id).length + childrenOf(fs, id).reduce((n, c) => n + total(c.id), 0);
+  const crumbs = `<nav class="crumbs" aria-label="目前位置"><button class="crumb" data-act="cd" data-id="" data-folder="">我的文件</button>${path.map(f => `<span class="sep">›</span><button class="crumb" data-act="cd" data-id="${esc(f.id)}" data-folder="${esc(f.id)}">${esc(f.name)}</button>`).join('')}</nav>`;
+  const bar = `<div class="ex-bar">${dir ? `<button class="up" data-act="cd" data-id="${esc(parentOf(fs, dir) || '')}">‹ 上一層</button>` : ''}<button class="lib-new" data-act="new" data-id="${esc(dir || '')}">＋ 新增資料夾</button></div>`;
+  const form = ui.creating !== null ? `
+    <form class="newf" data-form="new" data-parent="${esc(ui.creating)}"><input id="newFolder_home" value="新資料夾" maxlength="40" aria-label="資料夾名稱"><button>建立</button><button type="button" data-act="cancel">取消</button></form>` : '';
+  const subs = childrenOf(fs, dir).map(f => {
+    const fid = esc(f.id);
     const title = ui.renaming === f.id
-      ? `<form class="newf" data-form="rename" data-id="${fid}" style="flex:1;margin:0"><input id="rename_${kind}" value="${esc(f.name)}" maxlength="40" aria-label="新名稱"><button>好</button></form>`
-      : `<button class="fold-t" data-act="toggle" data-id="${fid}" aria-expanded="${open}"><span class="arrow">${open ? '▾' : '▸'}</span>${esc(f.name)}<span class="cnt">${total(f.id)}</span></button>
+      ? `<form class="newf" data-form="rename" data-id="${fid}" style="flex:1;margin:4px 8px"><input id="rename_home" value="${esc(f.name)}" maxlength="40" aria-label="新名稱"><button>好</button></form>`
+      : `<button class="fold-t" data-act="cd" data-id="${fid}"><span class="ficon"></span>${esc(f.name)}<span class="cnt">${total(f.id)}</span><span class="go">›</span></button>
          <button class="fold-more" data-act="menu" data-id="${fid}" aria-label="資料夾選項">⋯</button>`;
     const acts = ui.menu === f.id ? `<div class="fold-acts">
-        <button data-act="new" data-id="${fid}">新增子資料夾</button>
         <button data-act="rename" data-id="${fid}">改名</button>
         <button class="danger${ui.armed === f.id ? ' armed' : ''}" data-act="delete" data-id="${fid}">${ui.armed === f.id ? '確定刪除？內容會移到上一層' : '刪除資料夾'}</button>
       </div>` : '';
-    const inner = form(f.id) + subs.map(folderHTML).join('') + list.map(d => docRow(d, kind)).join('');
-    const body = open ? `<div class="fold-body" data-folder="${fid}">${inner || '<p class="fold-empty">長按文件或資料夾拖到這裡</p>'}</div>` : '';
-    return `<div class="fold" data-folder="${fid}">${title}</div>${acts}${body}`;
-  };
-  const looseHTML = (fs.length ? `<div class="fold" data-folder=""><span class="fold-t">未分類<span class="cnt">${loose.length}</span></span></div>` : '')
-    + (loose.length ? loose.map(d => docRow(d, kind)).join('') : (ds.length ? '' : '<p class="empty">還沒有開過文件。</p>'));
-  const hint = fs.length ? '<p class="hint">長按文件或資料夾可以拖曳：放到資料夾中間是放進去，放到上緣或下緣是排在它前面或後面。</p>' : '';
-  return head + form('') + childrenOf(fs, null).map(folderHTML).join('') + looseHTML + hint;
+    return `<div class="fold fold-row" data-folder="${fid}">${title}</div>${acts}`;
+  }).join('');
+  const files = docsIn(fs, dir).map(d => docRow(d, 'home')).join('');
+  const empty = subs || files ? '' : `<p class="empty">${dir ? '這個資料夾是空的。在這裡選擇 PDF 檔，就會直接放進這個資料夾。' : '還沒有開過文件。'}</p>`;
+  const hint = subs || path.length ? '<p class="hint">長按文件或資料夾可以拖曳：放到資料夾上是移進去，放到上方路徑是移到那一層；放到資料夾的上緣或下緣可以調整資料夾順序。</p>' : '';
+  return crumbs + bar + form + subs + files + empty + hint;
+}
+
+// 側邊欄「文件」分頁：只列出目前這本書所在資料夾的檔案，方便在同一個資料夾裡切換
+function sideHTML() {
+  const fs = folders(), d = cur && docs().find(x => x.id === cur.id);
+  const dir = d && d.folder && fs.some(f => f.id === d.folder) ? d.folder : null;
+  const path = folderPath(fs, dir);
+  const list = docsIn(fs, dir).map(x => `
+    <button class="item${x.id === cur.id ? ' here' : ''}" data-k="doc" data-id="${esc(x.id)}">
+      <span class="t">${esc(x.name)}<small>讀到第 ${esc((x.page || 0) + 1)} 頁${x.pages ? ' / ' + esc(x.pages) : ''}</small></span>
+    </button>`).join('');
+  return `<div class="side-folder"><span class="ficon"></span><span>${esc(path.length ? path[path.length - 1].name : '我的文件')}${path.length > 1 ? `<small>${esc(path.slice(0, -1).map(f => f.name).join(' › '))}</small>` : ''}</span></div>${list}`;
 }
 
 function renderDocs() {
-  $('docs').innerHTML = libraryHTML('home');
+  $('docs').innerHTML = explorerHTML();
   if (cur && !$('drawer').hidden && tab === 'docs') showList();
   const k = $('home').hidden ? 'side' : 'home', inp = $('newFolder_' + k) || $('rename_' + k);
   if (inp) { inp.focus(); inp.select(); }
@@ -322,12 +354,9 @@ function libAction(e) {
   const btn = e.target.closest('[data-act]');
   if (!btn) return false;
   const id = btn.dataset.id, act = btn.dataset.act;
-  if (act === 'new') {
-    ui.creating = id || ''; ui.menu = null; ui.renaming = null;
-    if (id) setFolders(folders().map(f => f.id === id ? { ...f, open: true } : f));
-  }
+  if (act === 'cd') setDir(id);
+  else if (act === 'new') { ui.creating = id || ''; ui.menu = null; ui.renaming = null; }
   else if (act === 'cancel') ui.creating = null;
-  else if (act === 'toggle') { setFolders(folders().map(f => f.id === id ? { ...f, open: f.open === false } : f)); }
   else if (act === 'menu') { ui.menu = ui.menu === id ? null : id; ui.armed = null; }
   else if (act === 'rename') { ui.renaming = id; ui.menu = null; }
   else if (act === 'delete') {
@@ -364,8 +393,8 @@ for (const box of [$('docs'), $('list')]) box.addEventListener('submit', libSubm
 let drag = null, press = null, swallowClick = false;
 const DRAGGABLE = '[data-doc], .fold[data-folder]:not([data-folder=""])';
 function dropTarget(x, y) {
-  const el = document.elementFromPoint(x, y);
-  return el && el.closest('[data-folder]');
+  const el = document.elementFromPoint(x, y), t = el && el.closest('[data-folder]');
+  return t && !t.matches('[data-doc]') ? t : null; // 放在文件上不算（它就在目前資料夾）
 }
 // 資料夾拖到哪裡：資料夾名稱的上緣（30%）排在它前面、下緣排在它後面、中間放進去；
 // 資料夾內容或裡面的文件也是放進去；「未分類」是移到最上層最後。不能放進自己或自己的子資料夾
@@ -500,10 +529,14 @@ async function openRecent(id) {
   openDoc(blob, d.name);
 }
 function showMsg(t) { $('msg').textContent = t; $('msg').hidden = !t; }
+// 新加入的檔案直接放進當下的資料夾：首頁是檔案總管目前的資料夾，閱讀中是目前這本書的資料夾
+let addTo = null;
 for (const inp of [$('file'), $('file2')]) inp.addEventListener('change', e => {
   const f = e.target.files[0];
   e.target.value = '';
-  if (f) openDoc(f, f.name);
+  if (!f) return;
+  addTo = inp.id === 'file' ? ui.dir : (cur && (docs().find(x => x.id === cur.id) || {}).folder) || null;
+  openDoc(f, f.name);
 });
 
 let toastTimer;
@@ -534,7 +567,9 @@ async function openDoc(blob, name) {
   }
   progress(0.7);
   const list = docs(), old = list.find(x => x.id === id);
-  const meta = { id, name, size: blob.size, opened: Date.now(), pages: pdf.numPages, page: old ? old.page : 0, y: old ? old.y : 0, zoom: old ? old.zoom : 1 };
+  // 保留舊資料的其他欄位（資料夾等），否則重新打開會把文件移出資料夾
+  const meta = { page: 0, y: 0, zoom: 1, folder: addTo || null, ...old, id, name, size: blob.size, opened: Date.now(), pages: pdf.numPages };
+  addTo = null;
   setDocs([meta, ...list.filter(x => x.id !== id)]);
   if (!old && blob instanceof File) {
     saveFile(id, blob).catch(() => toast('空間不足，這份文件下次要重新選檔'));
@@ -751,7 +786,11 @@ let g0 = null;
 $('scroller').addEventListener('gesturestart', e => { e.preventDefault(); if (cur && pinchOn && !pinch) { pinchStart(e.clientX, e.clientY); g0 = pinch; } });
 $('scroller').addEventListener('gesturechange', e => { e.preventDefault(); if (pinch && pinch === g0) pinchMove(e.scale, e.clientX, e.clientY); });
 $('scroller').addEventListener('gestureend', e => { e.preventDefault(); if (pinch && pinch === g0) pinchEnd(); g0 = null; });
-$('back').onclick = () => { closeDoc(); $('reader').hidden = true; $('home').hidden = false; renderDocs(); };
+$('back').onclick = () => {
+  const d = cur && docs().find(x => x.id === cur.id);
+  setDir(d && d.folder || null); // 回到這本書所在的資料夾
+  closeDoc(); $('reader').hidden = true; $('home').hidden = false; renderDocs();
+};
 
 let resizeTimer, lastW = 0;
 const ro = new ResizeObserver(() => {
@@ -832,7 +871,7 @@ async function showList() {
   $('docsFoot').hidden = tab !== 'docs';
   const list = $('list');
   if (tab === 'docs') {
-    list.innerHTML = `<div class="lib-side">${libraryHTML('side')}</div>`;
+    list.innerHTML = `<div class="lib-side">${sideHTML()}</div>`;
   } else if (tab === 'toc') {
     list.innerHTML = '<p class="empty">讀取目錄中…</p>';
     const doc = cur, toc = await outline();
@@ -861,7 +900,6 @@ $('tabDocs').onclick = () => { tab = 'docs'; showList(); };
 $('tabToc').onclick = () => { tab = 'toc'; showList(); };
 $('tabBm').onclick = () => { tab = 'bm'; showList(); };
 $('list').addEventListener('click', e => {
-  if (tab === 'docs' && libAction(e)) return;
   const del = e.target.closest('[data-del]');
   if (del) { setBookmarks(bookmarks().filter(b => String(b.at) !== del.dataset.del)); showList(); return; }
   const it = e.target.closest('.item');
@@ -887,7 +925,7 @@ renderDocs();
 
 // GitHub Pages 讓瀏覽器快取 10 分鐘；開啟時繞過快取比對版本，有新版就換到帶版本號的網址（不會讀到舊快取）
 // 在 claude.ai Artifact 裡 fetch 會被擋，直接略過
-const VERSION = '2026-12-15c';
+const VERSION = '2026-12-16a';
 fetch(location.pathname, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
   const m = t.match(/const VERSION = '([^']+)'/);
   if (m && m[1] !== VERSION && !cur) location.replace(location.pathname + '?v=' + encodeURIComponent(m[1]));
