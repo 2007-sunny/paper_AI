@@ -64,7 +64,8 @@ button{cursor:pointer}
 .fold-body{margin-left:10px;padding-left:10px;border-left:2px solid var(--line)}
 .fold-empty{color:var(--muted);font-size:13px;padding:6px 6px 10px}
 .fold.drop,[data-doc].drop{background:var(--active);outline:2px dashed var(--accent);outline-offset:-2px}
-[data-doc]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+[data-doc],.fold{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.fold.ins{box-shadow:0 -3px 0 var(--accent)}
 .dragging{opacity:.35}
 .ghost{position:fixed;z-index:20;pointer-events:none;margin:0;opacity:.92;box-shadow:0 8px 24px rgba(0,0,0,.3);background:var(--panel);border-radius:10px}
 .hint{color:var(--muted);font-size:13px;margin:4px 0 0}
@@ -291,7 +292,7 @@ function libraryHTML(kind) {
   }).join('');
   const looseHTML = (fs.length ? `<div class="fold" data-folder=""><span class="fold-t">未分類<span class="cnt">${loose.length}</span></span></div>` : '')
     + (loose.length ? loose.map(d => docRow(d, kind)).join('') : (ds.length ? '' : '<p class="empty">還沒有開過文件。</p>'));
-  const hint = fs.length && ds.length ? '<p class="hint">長按文件可以拖到資料夾裡。</p>' : '';
+  const hint = fs.length && ds.length ? `<p class="hint">長按文件可以拖到資料夾裡${fs.length > 1 ? '；長按資料夾可以調整順序' : ''}。</p>` : '';
   return head + form + folderHTML + looseHTML + hint;
 }
 
@@ -339,35 +340,69 @@ function libSubmit(e) {
 }
 for (const box of [$('docs'), $('list')]) box.addEventListener('submit', libSubmit);
 
-// 長按拖曳：按住 0.35 秒不動就拿起來（先動就是捲動），放到資料夾上就移進去
+// 長按拖曳：按住 0.35 秒不動就拿起來（先動就是捲動）。
+// 文件：放到資料夾上就移進去。資料夾：放到別的資料夾上下，調整順序（資料夾不能放進資料夾）
 let drag = null, press = null, swallowClick = false;
+const DRAGGABLE = '[data-doc], .fold[data-folder]:not([data-folder=""])';
 function dropTarget(x, y) {
   const el = document.elementFromPoint(x, y);
   return el && el.closest('[data-folder]');
 }
+// 資料夾拖到哪裡：回傳要插在哪個資料夾前面（null 表示放到最後）
+function folderSlot(x, y) {
+  const t = dropTarget(x, y);
+  if (!t || !drag.box.contains(t)) return undefined;
+  const order = folders().map(f => f.id), fid = t.dataset.folder;
+  if (!fid) return null;
+  const next = order[order.indexOf(fid) + 1] ?? null;
+  if (t.classList.contains('fold')) { const r = t.getBoundingClientRect(); return y < r.top + r.height / 2 ? fid : next; }
+  return next; // 資料夾內容或裡面的文件：插在這個資料夾後面
+}
 function startDrag(row, x, y) {
-  const r = row.getBoundingClientRect(), g = row.cloneNode(true);
+  const r = row.getBoundingClientRect(), g = row.cloneNode(true), isFolder = row.classList.contains('fold');
   g.classList.add('ghost'); g.removeAttribute('data-folder'); g.removeAttribute('data-doc');
   g.style.width = r.width + 'px'; g.style.left = r.left + 'px'; g.style.top = r.top + 'px';
   document.body.appendChild(g);
-  row.classList.add('dragging');
-  drag = { row, id: row.dataset.doc, g, dx: x - r.left, dy: y - r.top, over: null, box: row.closest('#home, #list') };
+  const box = row.closest('#home, #list');
+  const parts = isFolder ? [row, ...box.querySelectorAll(`.fold-body[data-folder="${CSS.escape(row.dataset.folder)}"]`)] : [row];
+  parts.forEach(el => el.classList.add('dragging'));
+  drag = { kind: isFolder ? 'folder' : 'doc', row, parts, id: isFolder ? row.dataset.folder : row.dataset.doc, g, dx: x - r.left, dy: y - r.top, over: null, box };
   if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
+}
+function highlight(el, cls) {
+  if (drag.over === el && drag.cls === cls) return;
+  drag.over?.classList.remove(drag.cls);
+  drag.over = el; drag.cls = cls;
+  el?.classList.add(cls);
 }
 function moveDrag(x, y) {
   drag.g.style.left = (x - drag.dx) + 'px'; drag.g.style.top = (y - drag.dy) + 'px';
-  const t = dropTarget(x, y);
-  if (drag.over !== t) { drag.over?.classList.remove('drop'); drag.over = t; t?.classList.add('drop'); }
+  if (drag.kind === 'folder') {
+    const slot = folderSlot(x, y);
+    const el = slot === undefined ? null : drag.box.querySelector(`.fold[data-folder="${CSS.escape(slot ?? '')}"]`);
+    highlight(el, 'ins');
+  } else highlight(dropTarget(x, y), 'drop');
   // 靠近上下緣時自動捲動
   const b = drag.box.getBoundingClientRect();
   if (y < b.top + 50) drag.box.scrollTop -= 12; else if (y > b.bottom - 50) drag.box.scrollTop += 12;
 }
 function endDrag(x, y) {
+  const slot = drag.kind === 'folder' && x >= 0 ? folderSlot(x, y) : undefined;
   const d = drag; drag = null;
-  d.over?.classList.remove('drop');
-  d.g.remove(); d.row.classList.remove('dragging');
+  d.over?.classList.remove(d.cls);
+  d.g.remove(); d.parts.forEach(el => el.classList.remove('dragging'));
   swallowClick = true; setTimeout(() => { swallowClick = false; }, 400);
-  const t = dropTarget(x, y);
+  if (d.kind === 'folder') {
+    if (slot === undefined || slot === d.id) return;
+    const fs = folders(), moving = fs.find(f => f.id === d.id), rest = fs.filter(f => f.id !== d.id);
+    const at = slot === null ? rest.length : rest.findIndex(f => f.id === slot);
+    rest.splice(at < 0 ? rest.length : at, 0, moving);
+    if (rest.every((f, i) => f.id === fs[i].id)) return;
+    setFolders(rest);
+    renderDocs();
+    return;
+  }
+  const t = x >= 0 && dropTarget(x, y);
   if (!t) return;
   const folder = t.dataset.folder || null, doc = docs().find(x => x.id === d.id);
   if (!doc || (doc.folder || null) === folder) return;
@@ -379,8 +414,9 @@ function endDrag(x, y) {
   renderDocs();
 }
 document.addEventListener('pointerdown', e => {
-  const row = e.target.closest('[data-doc]');
-  if (!row || e.target.closest('.doc-del') || e.button > 0 || !folders().length) return;
+  const row = e.target.closest(DRAGGABLE);
+  if (!row || e.target.closest('.doc-del, .fold-more, form') || e.button > 0) return;
+  if (row.classList.contains('fold') ? folders().length < 2 : !folders().length) return;
   press = { row, x: e.clientX, y: e.clientY, id: e.pointerId, t: setTimeout(() => { if (press) startDrag(row, press.x, press.y); }, 350) };
 });
 document.addEventListener('pointermove', e => {
@@ -395,8 +431,8 @@ document.addEventListener('pointerup', pointerUp);
 document.addEventListener('pointercancel', e => { if (press) { clearTimeout(press.t); press = null; } if (drag) endDrag(-1, -1); });
 // 拖曳中不讓畫面捲動、不跳出長按選單
 document.addEventListener('touchmove', e => { if (drag) e.preventDefault(); }, { passive: false });
-document.addEventListener('contextmenu', e => { if (e.target.closest('[data-doc]')) e.preventDefault(); });
-document.addEventListener('click', e => { if (swallowClick && e.target.closest('[data-doc]')) { e.stopPropagation(); e.preventDefault(); } }, true);
+document.addEventListener('contextmenu', e => { if (e.target.closest(DRAGGABLE)) e.preventDefault(); });
+document.addEventListener('click', e => { if (swallowClick && e.target.closest(DRAGGABLE)) { e.stopPropagation(); e.preventDefault(); } }, true);
 
 $('docs').addEventListener('click', async e => {
   if (libAction(e)) return;
@@ -812,7 +848,7 @@ renderDocs();
 
 // GitHub Pages 讓瀏覽器快取 10 分鐘；開啟時繞過快取比對版本，有新版就換到帶版本號的網址（不會讀到舊快取）
 // 在 claude.ai Artifact 裡 fetch 會被擋，直接略過
-const VERSION = '2026-12-15a';
+const VERSION = '2026-12-15b';
 fetch(location.pathname, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
   const m = t.match(/const VERSION = '([^']+)'/);
   if (m && m[1] !== VERSION && !cur) location.replace(location.pathname + '?v=' + encodeURIComponent(m[1]));
