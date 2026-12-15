@@ -81,6 +81,9 @@ button{cursor:pointer}
 .fold-row .go{margin-left:auto;color:var(--muted);font-weight:400}
 .side-folder{display:flex;align-items:center;gap:10px;padding:8px 6px 10px;font-weight:700;border-bottom:1px solid var(--line);margin-bottom:6px}
 .side-folder small{display:block;color:var(--muted);font-weight:400;font-size:13px}
+.side-folder .t{flex:1}
+.side-up{flex:none;border:1px solid var(--line);background:var(--panel);border-radius:8px;min-width:44px;min-height:40px;font-size:18px}
+.sfold .p{font-size:15px}
 .ins-after{box-shadow:0 3px 0 var(--accent)}
 .dragging{opacity:.35}
 .ghost{position:fixed;z-index:20;pointer-events:none;margin:0;opacity:.92;box-shadow:0 8px 24px rgba(0,0,0,.3);background:var(--panel);border-radius:10px}
@@ -331,16 +334,22 @@ function explorerHTML() {
   return crumbs + bar + form + subs + files + empty + hint;
 }
 
-// 側邊欄「文件」分頁：只列出目前這本書所在資料夾的檔案，方便在同一個資料夾裡切換
+// 側邊欄「文件」分頁：一次看一個資料夾（ui.sideDir），打開書時跳到這本書的資料夾，也能回上一層或進子資料夾
+ui.sideDir = null;
 function sideHTML() {
-  const fs = folders(), d = cur && docs().find(x => x.id === cur.id);
-  const dir = d && d.folder && fs.some(f => f.id === d.folder) ? d.folder : null;
-  const path = folderPath(fs, dir);
+  const fs = folders();
+  if (ui.sideDir && !fs.some(f => f.id === ui.sideDir)) ui.sideDir = null;
+  const dir = ui.sideDir, path = folderPath(fs, dir);
+  const total = id => docsIn(fs, id).length + childrenOf(fs, id).reduce((n, c) => n + total(c.id), 0);
+  const up = dir ? `<button class="side-up" data-act="sidecd" data-id="${esc(parentOf(fs, dir) || '')}" aria-label="上一層">‹</button>` : '';
+  const subs = childrenOf(fs, dir).map(f => `
+    <button class="item sfold" data-act="sidecd" data-id="${esc(f.id)}"><span class="ficon"></span><span class="t">${esc(f.name)}</span><span class="p">${total(f.id)} ›</span></button>`).join('');
   const list = docsIn(fs, dir).map(x => `
     <button class="item${x.id === cur.id ? ' here' : ''}" data-k="doc" data-id="${esc(x.id)}">
       <span class="t">${esc(x.name)}<small>讀到第 ${esc((x.page || 0) + 1)} 頁${x.pages ? ' / ' + esc(x.pages) : ''}</small></span>
     </button>`).join('');
-  return `<div class="side-folder"><span class="ficon"></span><span>${esc(path.length ? path[path.length - 1].name : '我的文件')}${path.length > 1 ? `<small>${esc(path.slice(0, -1).map(f => f.name).join(' › '))}</small>` : ''}</span></div>${list}`;
+  const head = `<div class="side-folder">${up}<span class="ficon"></span><span class="t">${esc(path.length ? path[path.length - 1].name : '我的文件')}${path.length > 1 ? `<small>${esc(path.slice(0, -1).map(f => f.name).join(' › '))}</small>` : ''}</span></div>`;
+  return head + subs + (list || (subs ? '' : '<p class="empty">這個資料夾是空的。</p>'));
 }
 
 function renderDocs() {
@@ -535,7 +544,7 @@ for (const inp of [$('file'), $('file2')]) inp.addEventListener('change', e => {
   const f = e.target.files[0];
   e.target.value = '';
   if (!f) return;
-  addTo = inp.id === 'file' ? ui.dir : (cur && (docs().find(x => x.id === cur.id) || {}).folder) || null;
+  addTo = inp.id === 'file' ? ui.dir : ui.sideDir;
   openDoc(f, f.name);
 });
 
@@ -570,6 +579,7 @@ async function openDoc(blob, name) {
   // 保留舊資料的其他欄位（資料夾等），否則重新打開會把文件移出資料夾
   const meta = { page: 0, y: 0, zoom: 1, folder: addTo || null, ...old, id, name, size: blob.size, opened: Date.now(), pages: pdf.numPages };
   addTo = null;
+  ui.sideDir = meta.folder && folders().some(f => f.id === meta.folder) ? meta.folder : null;
   setDocs([meta, ...list.filter(x => x.id !== id)]);
   if (!old && blob instanceof File) {
     saveFile(id, blob).catch(() => toast('空間不足，這份文件下次要重新選檔'));
@@ -900,6 +910,8 @@ $('tabDocs').onclick = () => { tab = 'docs'; showList(); };
 $('tabToc').onclick = () => { tab = 'toc'; showList(); };
 $('tabBm').onclick = () => { tab = 'bm'; showList(); };
 $('list').addEventListener('click', e => {
+  const cd = e.target.closest('[data-act="sidecd"]');
+  if (cd) { ui.sideDir = cd.dataset.id || null; showList(); return; }
   const del = e.target.closest('[data-del]');
   if (del) { setBookmarks(bookmarks().filter(b => String(b.at) !== del.dataset.del)); showList(); return; }
   const it = e.target.closest('.item');
@@ -925,7 +937,7 @@ renderDocs();
 
 // GitHub Pages 讓瀏覽器快取 10 分鐘；開啟時繞過快取比對版本，有新版就換到帶版本號的網址（不會讀到舊快取）
 // 在 claude.ai Artifact 裡 fetch 會被擋，直接略過
-const VERSION = '2026-12-16a';
+const VERSION = '2026-12-16b';
 fetch(location.pathname, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
   const m = t.match(/const VERSION = '([^']+)'/);
   if (m && m[1] !== VERSION && !cur) location.replace(location.pathname + '?v=' + encodeURIComponent(m[1]));
