@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PaperAI 手機閱讀</title>
-<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機或平板選一個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以跳頁、兩指縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
+<meta name="claude:search" content="在手機上閱讀 PDF 的單頁閱讀器：從手機或平板選一個 PDF 檔，直接在瀏覽器裡顯示，檔案不會上傳。可以建立資料夾並長按拖曳文件分類、跳頁、兩指縮放、長按選字複製、用 PDF 內建目錄跳章節、加書籤；平板等寬螢幕有固定在左側的側邊欄，可切換文件、目錄與書籤，並記住每份文件讀到哪裡。介面是簡潔的藍白色調，類似行動版 PDF 閱讀器。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;700&display=swap">
 <style>
@@ -42,6 +42,32 @@ button{cursor:pointer}
 .doc-meta{display:block;color:var(--muted);font-size:13px}
 .doc-del{border:0;background:none;color:var(--muted);min-width:64px;min-height:44px;font-size:14px}
 .doc-del.armed{color:var(--danger);font-weight:700}
+/* 資料夾 */
+.lib-side{padding:4px 10px}
+.lib-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+.lib-head h2{margin:0}
+.lib-new{border:1px solid var(--line);background:var(--panel);border-radius:10px;min-height:44px;padding:0 14px;font-weight:700;color:var(--accent)}
+.lib-side .lib-new{width:100%;margin-bottom:4px}
+.newf{display:flex;gap:8px;margin:6px 0 10px}
+.newf input{flex:1;font-size:16px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:10px;background:var(--panel)}
+.newf button{min-height:44px;padding:0 14px;border-radius:10px;border:0;background:var(--accent);color:#fff;font-weight:700}
+.newf button[type=button]{background:none;color:var(--muted);border:1px solid var(--line)}
+.fold{display:flex;align-items:center;gap:2px;margin:12px 0 4px;border-radius:10px}
+.fold-t{flex:1;display:flex;align-items:center;gap:8px;text-align:left;border:0;background:none;font-weight:700;min-height:44px;padding:0 6px}
+.fold-t .cnt{color:var(--muted);font-weight:400;font-size:13px}
+.fold-t .arrow{display:inline-block;width:1em;color:var(--muted)}
+.fold-more{border:0;background:none;min-width:44px;min-height:44px;color:var(--muted);font-size:18px}
+.fold-acts{display:flex;flex-wrap:wrap;gap:8px;padding:0 6px 8px}
+.fold-acts button{min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel)}
+.fold-acts .danger{color:var(--danger)}
+.fold-acts .armed{font-weight:700;border-color:var(--danger)}
+.fold-body{margin-left:10px;padding-left:10px;border-left:2px solid var(--line)}
+.fold-empty{color:var(--muted);font-size:13px;padding:6px 6px 10px}
+.fold.drop,[data-doc].drop{background:var(--active);outline:2px dashed var(--accent);outline-offset:-2px}
+[data-doc]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.dragging{opacity:.35}
+.ghost{position:fixed;z-index:20;pointer-events:none;margin:0;opacity:.92;box-shadow:0 8px 24px rgba(0,0,0,.3);background:var(--panel);border-radius:10px}
+.hint{color:var(--muted);font-size:13px;margin:4px 0 0}
 .empty{color:var(--muted);margin:0}
 .note{color:var(--muted);font-size:13px;margin:14px 0 0}
 #msg{color:var(--danger);margin:12px 0 0}
@@ -54,7 +80,7 @@ button{cursor:pointer}
 .bar button:active,.bar button[aria-pressed=true]{background:var(--active)}
 #title{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:14px;color:var(--muted);padding:0 4px}
 #pageBtn{font-variant-numeric:tabular-nums;font-weight:700}
-#scroller{flex:1;position:relative;overflow:auto;touch-action:pan-x pan-y;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
+#scroller{flex:1;position:relative;overflow:auto;scrollbar-gutter:stable;touch-action:pan-x pan-y;-webkit-overflow-scrolling:touch;overscroll-behavior:contain}
 #pages{transform-origin:0 0;padding:8px 0 40vh;margin:0 auto}
 .page{position:relative;margin:0 auto 8px;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .page canvas{position:absolute;inset:0;width:100%;height:100%}
@@ -123,7 +149,6 @@ button{cursor:pointer}
     </div>
   </section>
   <section class="recent">
-    <h2>最近讀過</h2>
     <div id="docs"><p class="empty">還沒有開過文件。</p></div>
     <p class="note">最近讀過的文件會存在這台裝置的瀏覽器裡，下次不必重新選檔。書籤、讀到哪裡也只存在這台裝置，不會和電腦上的 PaperAI 同步。</p>
   </section>
@@ -218,18 +243,163 @@ function fmtDate(t) {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 function fmtSize(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
-function renderDocs() {
-  const list = docs().sort((a, b) => b.opened - a.opened);
-  $('docs').innerHTML = list.length ? list.map(d => `
-    <div class="doc">
+// ---- 文件清單與資料夾（首頁與側邊欄「文件」分頁共用）----
+// 資料夾只是這台裝置上的分類，存在 localStorage；文件的 folder 欄位記它屬於哪個資料夾
+const folders = () => store.get('paperai-m:folders', []);
+const setFolders = list => store.set('paperai-m:folders', list);
+const ui = { creating: false, menu: null, renaming: null, armed: null };
+
+function docRow(d, kind) {
+  const meta = `讀到第 ${esc((d.page || 0) + 1)} 頁${d.pages ? ' / ' + esc(d.pages) : ''}`;
+  const f = esc(d.folder || '');
+  if (kind === 'side') return `
+    <button class="item${cur && d.id === cur.id ? ' here' : ''}" data-k="doc" data-id="${esc(d.id)}" data-doc="${esc(d.id)}" data-folder="${f}">
+      <span class="t">${esc(d.name)}<small>${meta}</small></span>
+    </button>`;
+  return `
+    <div class="doc" data-doc="${esc(d.id)}" data-folder="${f}">
       <button class="doc-open" data-id="${esc(d.id)}">
         <span class="doc-name">${esc(d.name)}</span>
-        <span class="doc-meta">讀到第 ${esc((d.page || 0) + 1)} 頁${d.pages ? ' / ' + esc(d.pages) : ''} · ${esc(fmtSize(d.size))} · ${esc(fmtDate(d.opened))}</span>
+        <span class="doc-meta">${meta} · ${esc(fmtSize(d.size))} · ${esc(fmtDate(d.opened))}</span>
       </button>
       <button class="doc-del" data-id="${esc(d.id)}">移除</button>
-    </div>`).join('') : '<p class="empty">還沒有開過文件。</p>';
+    </div>`;
 }
+
+function libraryHTML(kind) {
+  const fs = folders(), ids = new Set(fs.map(f => f.id));
+  const ds = docs().sort((a, b) => b.opened - a.opened);
+  const inFolder = id => ds.filter(d => d.folder === id);
+  const loose = ds.filter(d => !d.folder || !ids.has(d.folder));
+  const head = kind === 'side'
+    ? `<button class="lib-new" data-act="new">＋ 新增資料夾</button>`
+    : `<div class="lib-head"><h2>我的文件</h2><button class="lib-new" data-act="new">＋ 新增資料夾</button></div>`;
+  const form = ui.creating ? `
+    <form class="newf" data-form="new"><input id="newFolder_${kind}" value="新資料夾" maxlength="40" aria-label="資料夾名稱"><button>建立</button><button type="button" data-act="cancel">取消</button></form>` : '';
+  const folderHTML = fs.map(f => {
+    const list = inFolder(f.id), fid = esc(f.id);
+    const title = ui.renaming === f.id
+      ? `<form class="newf" data-form="rename" data-id="${fid}" style="flex:1;margin:0"><input id="rename_${kind}" value="${esc(f.name)}" maxlength="40" aria-label="新名稱"><button>好</button></form>`
+      : `<button class="fold-t" data-act="toggle" data-id="${fid}" aria-expanded="${f.open !== false}"><span class="arrow">${f.open !== false ? '▾' : '▸'}</span>${esc(f.name)}<span class="cnt">${list.length}</span></button>
+         <button class="fold-more" data-act="menu" data-id="${fid}" aria-label="資料夾選項">⋯</button>`;
+    const acts = ui.menu === f.id ? `<div class="fold-acts">
+        <button data-act="rename" data-id="${fid}">改名</button>
+        <button class="danger${ui.armed === f.id ? ' armed' : ''}" data-act="delete" data-id="${fid}">${ui.armed === f.id ? '確定刪除？文件會移回未分類' : '刪除資料夾'}</button>
+      </div>` : '';
+    const body = f.open !== false ? `<div class="fold-body" data-folder="${fid}">${list.length ? list.map(d => docRow(d, kind)).join('') : '<p class="fold-empty">長按文件拖到這裡</p>'}</div>` : '';
+    return `<div class="fold" data-folder="${fid}">${title}</div>${acts}${body}`;
+  }).join('');
+  const looseHTML = (fs.length ? `<div class="fold" data-folder=""><span class="fold-t">未分類<span class="cnt">${loose.length}</span></span></div>` : '')
+    + (loose.length ? loose.map(d => docRow(d, kind)).join('') : (ds.length ? '' : '<p class="empty">還沒有開過文件。</p>'));
+  const hint = fs.length && ds.length ? '<p class="hint">長按文件可以拖到資料夾裡。</p>' : '';
+  return head + form + folderHTML + looseHTML + hint;
+}
+
+function renderDocs() {
+  $('docs').innerHTML = libraryHTML('home');
+  if (cur && !$('drawer').hidden && tab === 'docs') showList();
+  const k = $('home').hidden ? 'side' : 'home', inp = $('newFolder_' + k) || $('rename_' + k);
+  if (inp) { inp.focus(); inp.select(); }
+}
+
+function libAction(e) {
+  const btn = e.target.closest('[data-act]');
+  if (!btn) return false;
+  const id = btn.dataset.id, act = btn.dataset.act;
+  if (act === 'new') { ui.creating = true; ui.menu = null; ui.renaming = null; }
+  else if (act === 'cancel') ui.creating = false;
+  else if (act === 'toggle') { setFolders(folders().map(f => f.id === id ? { ...f, open: f.open === false } : f)); }
+  else if (act === 'menu') { ui.menu = ui.menu === id ? null : id; ui.armed = null; }
+  else if (act === 'rename') { ui.renaming = id; ui.menu = null; }
+  else if (act === 'delete') {
+    if (ui.armed !== id) { ui.armed = id; setTimeout(() => { if (ui.armed === id) { ui.armed = null; renderDocs(); } }, 4000); }
+    else {
+      setFolders(folders().filter(f => f.id !== id));
+      setDocs(docs().map(d => d.folder === id ? { ...d, folder: null } : d));
+      ui.menu = null; ui.armed = null;
+      toast('資料夾已刪除，裡面的文件移回未分類');
+    }
+  }
+  renderDocs();
+  return true;
+}
+function libSubmit(e) {
+  const form = e.target.closest('[data-form]');
+  if (!form) return;
+  e.preventDefault();
+  const name = form.querySelector('input').value.trim() || '新資料夾';
+  if (form.dataset.form === 'new') {
+    setFolders([...folders(), { id: 'f' + Date.now().toString(36), name, open: true }]);
+    ui.creating = false;
+  } else {
+    setFolders(folders().map(f => f.id === form.dataset.id ? { ...f, name } : f));
+    ui.renaming = null;
+  }
+  renderDocs();
+}
+for (const box of [$('docs'), $('list')]) box.addEventListener('submit', libSubmit);
+
+// 長按拖曳：按住 0.35 秒不動就拿起來（先動就是捲動），放到資料夾上就移進去
+let drag = null, press = null, swallowClick = false;
+function dropTarget(x, y) {
+  const el = document.elementFromPoint(x, y);
+  return el && el.closest('[data-folder]');
+}
+function startDrag(row, x, y) {
+  const r = row.getBoundingClientRect(), g = row.cloneNode(true);
+  g.classList.add('ghost'); g.removeAttribute('data-folder'); g.removeAttribute('data-doc');
+  g.style.width = r.width + 'px'; g.style.left = r.left + 'px'; g.style.top = r.top + 'px';
+  document.body.appendChild(g);
+  row.classList.add('dragging');
+  drag = { row, id: row.dataset.doc, g, dx: x - r.left, dy: y - r.top, over: null, box: row.closest('#home, #list') };
+  if (navigator.vibrate) try { navigator.vibrate(15); } catch {}
+}
+function moveDrag(x, y) {
+  drag.g.style.left = (x - drag.dx) + 'px'; drag.g.style.top = (y - drag.dy) + 'px';
+  const t = dropTarget(x, y);
+  if (drag.over !== t) { drag.over?.classList.remove('drop'); drag.over = t; t?.classList.add('drop'); }
+  // 靠近上下緣時自動捲動
+  const b = drag.box.getBoundingClientRect();
+  if (y < b.top + 50) drag.box.scrollTop -= 12; else if (y > b.bottom - 50) drag.box.scrollTop += 12;
+}
+function endDrag(x, y) {
+  const d = drag; drag = null;
+  d.over?.classList.remove('drop');
+  d.g.remove(); d.row.classList.remove('dragging');
+  swallowClick = true; setTimeout(() => { swallowClick = false; }, 400);
+  const t = dropTarget(x, y);
+  if (!t) return;
+  const folder = t.dataset.folder || null, doc = docs().find(x => x.id === d.id);
+  if (!doc || (doc.folder || null) === folder) return;
+  if (folder && !folders().some(f => f.id === folder)) return;
+  updateDoc(d.id, { folder });
+  const f = folders().find(x => x.id === folder);
+  if (f && f.open === false) setFolders(folders().map(x => x.id === folder ? { ...x, open: true } : x));
+  toast(f ? `已移到「${f.name}」` : '已移回未分類');
+  renderDocs();
+}
+document.addEventListener('pointerdown', e => {
+  const row = e.target.closest('[data-doc]');
+  if (!row || e.target.closest('.doc-del') || e.button > 0 || !folders().length) return;
+  press = { row, x: e.clientX, y: e.clientY, id: e.pointerId, t: setTimeout(() => { if (press) startDrag(row, press.x, press.y); }, 350) };
+});
+document.addEventListener('pointermove', e => {
+  if (drag) { e.preventDefault(); moveDrag(e.clientX, e.clientY); return; }
+  if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8) { clearTimeout(press.t); press = null; }
+});
+const pointerUp = e => {
+  if (press) { clearTimeout(press.t); press = null; }
+  if (drag) endDrag(e.clientX, e.clientY);
+};
+document.addEventListener('pointerup', pointerUp);
+document.addEventListener('pointercancel', e => { if (press) { clearTimeout(press.t); press = null; } if (drag) endDrag(-1, -1); });
+// 拖曳中不讓畫面捲動、不跳出長按選單
+document.addEventListener('touchmove', e => { if (drag) e.preventDefault(); }, { passive: false });
+document.addEventListener('contextmenu', e => { if (e.target.closest('[data-doc]')) e.preventDefault(); });
+document.addEventListener('click', e => { if (swallowClick && e.target.closest('[data-doc]')) { e.stopPropagation(); e.preventDefault(); } }, true);
+
 $('docs').addEventListener('click', async e => {
+  if (libAction(e)) return;
   const open = e.target.closest('.doc-open'), del = e.target.closest('.doc-del');
   if (open) {
     openRecent(open.dataset.id);
@@ -587,11 +757,7 @@ async function showList() {
   $('docsFoot').hidden = tab !== 'docs';
   const list = $('list');
   if (tab === 'docs') {
-    const ds = docs().sort((a, b) => b.opened - a.opened);
-    list.innerHTML = ds.map(d => `
-      <button class="item${d.id === cur.id ? ' here' : ''}" data-k="doc" data-id="${esc(d.id)}">
-        <span class="t">${esc(d.name)}<small>讀到第 ${esc((d.page || 0) + 1)} 頁${d.pages ? ' / ' + esc(d.pages) : ''}</small></span>
-      </button>`).join('');
+    list.innerHTML = `<div class="lib-side">${libraryHTML('side')}</div>`;
   } else if (tab === 'toc') {
     list.innerHTML = '<p class="empty">讀取目錄中…</p>';
     const doc = cur, toc = await outline();
@@ -620,6 +786,7 @@ $('tabDocs').onclick = () => { tab = 'docs'; showList(); };
 $('tabToc').onclick = () => { tab = 'toc'; showList(); };
 $('tabBm').onclick = () => { tab = 'bm'; showList(); };
 $('list').addEventListener('click', e => {
+  if (tab === 'docs' && libAction(e)) return;
   const del = e.target.closest('[data-del]');
   if (del) { setBookmarks(bookmarks().filter(b => String(b.at) !== del.dataset.del)); showList(); return; }
   const it = e.target.closest('.item');
@@ -645,7 +812,7 @@ renderDocs();
 
 // GitHub Pages 讓瀏覽器快取 10 分鐘；開啟時繞過快取比對版本，有新版就換到帶版本號的網址（不會讀到舊快取）
 // 在 claude.ai Artifact 裡 fetch 會被擋，直接略過
-const VERSION = '2026-12-14f';
+const VERSION = '2026-12-15a';
 fetch(location.pathname, { cache: 'no-store' }).then(r => r.ok ? r.text() : '').then(t => {
   const m = t.match(/const VERSION = '([^']+)'/);
   if (m && m[1] !== VERSION && !cur) location.replace(location.pathname + '?v=' + encodeURIComponent(m[1]));
