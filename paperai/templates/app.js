@@ -242,10 +242,14 @@
             + '工具列頁碼左邊的圓點是這一頁的進度：紅＝還沒處理、黃＝已辨識文字（OCR）、綠＝已解析、灰＝整本完成；滑鼠移上去看整本進度。',
         off: '完全不用顯示卡：不解析、不細翻。按 Ctrl 仍有 Google 粗翻，已翻好的細翻照常顯示。適合：省電，或顯示卡要做別的事。',
     };
+    let hoveredMode = null;  // 側邊欄每隔幾秒重畫一次（renderSettings），滑鼠還停在按鈕上時說明不能被換回去
+    function modeHint() {
+        return hoveredMode ? `「${MODE_LABELS[hoveredMode]}」：${MODE_HINTS[hoveredMode]}` : MODE_HINTS[currentMode()];
+    }
     document.querySelectorAll('#fine-modes button').forEach((b) => {
         b.title = MODE_HINTS[b.dataset.mode].split('。')[0] + '。';
-        b.addEventListener('mouseenter', () => { $('mode-hint').textContent = `「${MODE_LABELS[b.dataset.mode]}」：${MODE_HINTS[b.dataset.mode]}`; });
-        b.addEventListener('mouseleave', () => { $('mode-hint').textContent = MODE_HINTS[currentMode()]; });
+        b.addEventListener('mouseenter', () => { hoveredMode = b.dataset.mode; $('mode-hint').textContent = modeHint(); });
+        b.addEventListener('mouseleave', () => { hoveredMode = null; $('mode-hint').textContent = modeHint(); });
     });
     const SETTING_INPUTS = { 'set-lookahead': 'lookahead', 'set-model': 'model', 'set-monthly': 'monthly_chars',
                              'set-idle': 'marker_idle_minutes', 'set-timeout': 'chunk_timeout_minutes',
@@ -260,7 +264,7 @@
         document.querySelectorAll('#fine-modes button').forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
         document.querySelectorAll('#mode-scope button').forEach((b) => b.classList.toggle('active', b.dataset.scope === scope));
         document.querySelector('#mode-scope [data-scope="doc"]').disabled = !current;
-        $('mode-hint').textContent = MODE_HINTS[mode];
+        $('mode-hint').textContent = modeHint();
         $('scope-hint').textContent = current ? $('doc-title').textContent : '開啟文件後才能單獨設定。';
         $('rebuild-ocr').disabled = !current?.pdf || ocrRunning;
         $('usage-detail').textContent = `本月 ${app.usage.toLocaleString()} / ${app.settings.monthly_chars.toLocaleString()} 字元`;
