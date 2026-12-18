@@ -24,6 +24,7 @@ __CSS__
         <div class="side-actions" id="file-actions">
             <button class="tool" id="open-file">開啟檔案</button>
             <button class="tool" id="open-folder">開啟資料夾</button>
+            <button class="tool" id="open-bookmarks" title="書籤與目錄">書籤</button>
         </div>
         <nav class="doc-list" id="doc-list"></nav>
         <div class="side-foot">
@@ -44,8 +45,9 @@ __CSS__
             <button class="tool" id="toggle-sidebar" title="收合側邊欄">☰</button>
             <span class="doc-title" id="doc-title"></span>
             <span class="status" id="status"></span>
+            <span class="stages" id="stages" hidden></span>
             <span class="pager"><input id="page-input" inputmode="numeric" aria-label="頁碼"> / <span id="page-total">—</span></span>
-            <button class="tool" id="open-bookmarks" title="書籤與目錄">書籤</button>
+            <button class="tool" id="open-notes" title="解說：Claude Code 寫好的說明，依頁面顯示">解說</button>
             <button class="tool" id="draw-box" title="框選註解：在頁面上拖曳畫出方框（Esc 結束）">▭ 框選</button>
             <button class="tool" id="zoom-out" title="縮小">−</button>
             <button class="tool" id="zoom-label" title="符合寬度">100%</button>
@@ -55,7 +57,19 @@ __CSS__
             <p class="empty" id="empty">從左側加入或選擇一份 PDF。</p>
             <div class="pages" id="pages"></div>
         </div>
+        <button class="link-back" id="link-back" hidden title="回到點連結之前的位置（Alt+←）">↩ 回到連結處</button>
     </main>
+
+    <aside class="notes-panel" id="notes-panel" hidden>
+        <div class="notes-resizer" id="notes-resizer" title="拖曳調整寬度，雙擊恢復預設"></div>
+        <header class="notes-head">
+            <button class="tool" id="notes-back" hidden>← 列表</button>
+            <strong id="notes-heading">解說</strong>
+            <button class="tool" id="notes-max" title="放大解說（佔滿閱讀區）">⤢</button>
+            <button class="tool" id="notes-close" title="關閉解說">×</button>
+        </header>
+        <div class="notes-body" id="notes-body"></div>
+    </aside>
 
     <section class="settings-panel" id="settings-panel" hidden>
         <div class="lookup-head">
@@ -68,6 +82,7 @@ __CSS__
                 <button data-mode="auto">自動</button>
                 <button data-mode="ctrl">按 Ctrl 才翻</button>
                 <button data-mode="parse">只解析</button>
+                <button data-mode="ahead">背景預先處理</button>
                 <button data-mode="off">關閉</button>
             </div>
             <p class="doc-note" id="mode-hint"></p>

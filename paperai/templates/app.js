@@ -228,13 +228,25 @@
     });
 
     // ---------- 設定選單與設置 ----------
-    const MODE_LABELS = { auto: '自動', ctrl: '按 Ctrl 才翻', parse: '只解析', off: '關閉' };
+    const MODE_LABELS = { auto: '自動', ctrl: '按 Ctrl 才翻', parse: '只解析', ahead: '背景預先處理', off: '關閉' };
+    // 說明用白話寫：第一句是做什麼（也當按鈕的滑鼠提示），後面是適合誰與注意事項。滑鼠移到按鈕上時下方換成那個模式的說明。
     const MODE_HINTS = {
-        auto: '讀到哪裡，就解析並細翻到哪裡。',
-        ctrl: '按 Ctrl 先顯示粗翻，同時細翻這一段，完成後自動換掉。',
-        parse: '不翻譯：讀到哪裡就解析到哪裡，讓「擷取內容」能取得 LaTeX 公式。按 Ctrl 只顯示粗翻（照常計費），不用本機模型；已完成的細翻照常顯示。',
-        off: '省電：不用 GPU，停止解析、細翻和單字的本機補充；已完成的細翻照常顯示。',
+        auto: '看到哪一頁，就把那一頁翻成通順的中文（細翻，用這台電腦的顯示卡）。適合：一般閱讀。',
+        ctrl: '平常不翻；按 Ctrl 的那一段才翻：先出現 Google 粗翻，等一下自動換成細翻。適合：只想看懂其中幾段。',
+        parse: '不翻譯，只把看到的頁整理成文字和公式，讓「擷取內容」拿得到正確的公式（可以貼給 Claude）。按 Ctrl 只有 Google 粗翻（照常計費）；已翻好的細翻照常顯示。',
+        ahead: '和「自動」一樣看到哪翻到哪，而且你沒在等的時候，電腦會先把後面的頁整理好，之後翻到那些頁就不用等解析。'
+            + '背景只做整理：把整本整理成文字和公式（解析；掃描頁同時辨識文字，也就是 OCR），不會在背景翻譯；細翻還是只翻你看到的頁。'
+            + '適合：要讀很長的書，而且願意讓筆電一直跑。\n'
+            + '你正在看的頁永遠優先（最多等手上那一段，約半分鐘）。只處理開著的文件；不會在背景用 Google 粗翻，不花額度。'
+            + '顯示卡會長時間運作，筆電較熱也較耗電。整本解析完並通過檢查後就自動停下（重新解析某段或重新製作 OCR 後會再檢查）。\n'
+            + '工具列頁碼左邊的圓點是這一頁的進度：紅＝還沒處理、黃＝已辨識文字（OCR）、綠＝已解析、灰＝整本完成；滑鼠移上去看整本進度。',
+        off: '完全不用顯示卡：不解析、不細翻。按 Ctrl 仍有 Google 粗翻，已翻好的細翻照常顯示。適合：省電，或顯示卡要做別的事。',
     };
+    document.querySelectorAll('#fine-modes button').forEach((b) => {
+        b.title = MODE_HINTS[b.dataset.mode].split('。')[0] + '。';
+        b.addEventListener('mouseenter', () => { $('mode-hint').textContent = `「${MODE_LABELS[b.dataset.mode]}」：${MODE_HINTS[b.dataset.mode]}`; });
+        b.addEventListener('mouseleave', () => { $('mode-hint').textContent = MODE_HINTS[currentMode()]; });
+    });
     const SETTING_INPUTS = { 'set-lookahead': 'lookahead', 'set-model': 'model', 'set-monthly': 'monthly_chars',
                              'set-idle': 'marker_idle_minutes', 'set-timeout': 'chunk_timeout_minutes',
                              'set-zoom-speed': 'zoom_sensitivity', 'set-zoom-settle': 'zoom_settle_ms',
@@ -434,6 +446,7 @@
     // 大文件（上千頁）要注意：迴圈裡只寫樣式、不讀尺寸。寫完馬上讀 clientWidth 之類會強迫瀏覽器
     // 每頁重算一次整份版面，Arfken 全本 1199 頁放大一次卡 13 秒；先算好寬度再一次寫完只要幾十毫秒
     function fitPages() {
+        if (document.body.classList.contains('notes-max')) return;  // 解說放大時 PDF 隱藏、寬度是 0，還原時再排
         const anchor = currentPage(), anchorHolder = holderOf(anchor);
         const line = viewer.scrollTop + viewer.clientHeight / 3;  // currentPage 的判斷線，放大前後讓它停在同一點
         const ratio = anchorHolder ? Math.min(Math.max((line - anchorHolder.offsetTop) / anchorHolder.clientHeight, 0), 1) : 0;
@@ -497,9 +510,98 @@
         oldLayers.forEach((old) => old.remove());  // OCR 層也一起換，ensureOcrLayer 會依新尺寸重建
         layer.style.visibility = '';
         schedulePaint();
+        renderLinks(holder, page, owner).catch(() => {});
 
         ensureOcrLayer(holder);
     }
+
+    // ---------- PDF 內建連結 ----------
+    // 連結層用頁面比例定位，放大縮小不必重建；每頁只建一次。內部連結（目錄、引用、公式編號）捲到目的地，
+    // 外部連結只開 http(s) 與 mailto，用新分頁並切斷 opener
+    async function renderLinks(holder, page, owner) {
+        if (holder.querySelector('.link-layer')) return;
+        const annots = await page.getAnnotations({ intent: 'display' });
+        if (current !== owner || holder.querySelector('.link-layer')) return;
+        const links = annots.filter((a) => a.subtype === 'Link' && (a.dest || a.url || a.unsafeUrl || a.action));
+        if (!links.length) return;
+        const view = page.getViewport({ scale: 1 });
+        const layer = document.createElement('div');
+        layer.className = 'link-layer';
+        for (const link of links) {
+            const [x0, y0, x1, y1] = view.convertToViewportRectangle(link.rect);
+            const a = document.createElement('a');
+            Object.assign(a.style, {
+                left: `${Math.min(x0, x1) / view.width * 100}%`, top: `${Math.min(y0, y1) / view.height * 100}%`,
+                width: `${Math.abs(x1 - x0) / view.width * 100}%`, height: `${Math.abs(y1 - y0) / view.height * 100}%`,
+            });
+            // doi: 開頭的（期刊論文的參考文獻常見）換成 doi.org 網址；其他協定（file:、javascript: 等）不開
+            let url = link.url || link.unsafeUrl;
+            if (url && /^doi:/i.test(url)) url = `https://doi.org/${url.replace(/^doi:\s*/i, '')}`;
+            if (url) {
+                if (!/^(https?:|mailto:)/i.test(url)) continue;
+                a.href = url;
+                a.target = '_blank';
+                a.rel = 'noopener noreferrer';
+                a.title = url;
+            } else {
+                a.href = '#';
+                a.title = '跳到連結的位置';
+                a.addEventListener('click', (e) => { e.preventDefault(); followLink(owner, link, Number(holder.dataset.page)); });
+            }
+            a.draggable = false;
+            // 不往下傳：否則文件層的 mouseup 會開標記選單、mousedown 會開始選字或框選
+            a.addEventListener('mousedown', (e) => e.stopPropagation());
+            a.addEventListener('mouseup', (e) => e.stopPropagation());
+            layer.append(a);
+        }
+        holder.append(layer);
+    }
+
+    // 目的地（具名或陣列）換成 { page, y }，y 是頁高比例；目錄與連結共用
+    async function destSpot(owner, dest) {
+        if (typeof dest === 'string') dest = await owner.pdf.getDestination(dest);
+        if (!Array.isArray(dest)) return null;
+        const page = typeof dest[0] === 'number' ? dest[0] : await owner.pdf.getPageIndex(dest[0]);
+        const kind = dest[1]?.name;
+        const top = kind === 'XYZ' ? dest[3] : (kind === 'FitH' || kind === 'FitBH') ? dest[2] : kind === 'FitR' ? dest[5] : null;
+        let y = 0;
+        if (typeof top === 'number') {
+            const view = await pageView(owner, page);
+            y = Math.min(Math.max(1 - top / view.height, 0), 1);
+        }
+        return { page, y };
+    }
+
+    let linkBack = null;  // 點內部連結前的位置，「回到連結處」用
+    async function followLink(owner, link, fromPage) {
+        let spot = null;
+        try {
+            if (link.dest) spot = await destSpot(owner, link.dest);
+            else if (link.action === 'NextPage') spot = { page: fromPage + 1, y: 0 };
+            else if (link.action === 'PrevPage') spot = { page: fromPage - 1, y: 0 };
+            else if (link.action === 'FirstPage') spot = { page: owner.pages[0], y: 0 };
+            else if (link.action === 'LastPage') spot = { page: owner.pages[owner.pages.length - 1], y: 0 };
+        } catch (e) { /* 壞掉的目的地 */ }
+        if (current !== owner) return;
+        if (!spot) { notify('這個連結的目的地無法解析'); return; }
+        if (!holderOf(spot.page)) { notify('連結的目的地不在目前開啟的範圍內'); return; }
+        linkBack = { owner, top: viewer.scrollTop };
+        scrollToSpot(spot.page, spot.y);
+        $('link-back').hidden = false;
+    }
+    function goLinkBack() {
+        if (!linkBack || linkBack.owner !== current) { $('link-back').hidden = true; return; }
+        viewer.scrollTop = linkBack.top;
+        linkBack = null;
+        $('link-back').hidden = true;
+    }
+    $('link-back').addEventListener('click', goLinkBack);
+    document.addEventListener('keydown', (e) => {
+        if (e.altKey && e.key === 'ArrowLeft' && linkBack && !e.target.closest?.('input, textarea, [contenteditable]')) {
+            e.preventDefault();
+            goLinkBack();
+        }
+    });
 
     // 掃描頁：捲動停下後，只替目前頁與前後各一頁做 OCR。捲動途中經過的頁不做，
     // 否則上百頁排隊，佔滿伺服器的工作執行緒，按 Ctrl 的翻譯請求要等好幾分鐘
@@ -778,7 +880,7 @@
             const fallback = first.width / first.height;
             const aspectOf = (p) => info.aspects?.[p] || fallback;
             pagesBox.innerHTML = info.pages.map((p) =>
-                `<div class="pdf-page" data-page="${p}" data-aspect="${aspectOf(p)}"><div class="sel-paint"></div><div class="annot-layer"></div><div class="overlay-layer"></div></div>`).join('');
+                `<div class="pdf-page" data-page="${p}" data-aspect="${aspectOf(p)}"><div class="sel-paint"></div><div class="annot-layer"></div><div class="overlay-layer"></div><div class="note-marks"></div></div>`).join('');
             $('page-total').textContent = owner.pdf.numPages;
             pagesBox.querySelectorAll('.pdf-page').forEach((holder) => lazy.observe(holder));
             fitPages();
@@ -787,6 +889,7 @@
             connectEvents();
             loadAnnotations(owner);
             loadBookmarks(owner);
+            loadNotes(true);
         } catch (e) {
             notify(`無法開啟：${e.message}`);
         }
@@ -796,9 +899,13 @@
         current.events?.close();
         current.pdf?.destroy();
         settledPage = null;
+        linkBack = null;
+        $('link-back').hidden = true;
         lazy.disconnect();  // 舊文件的頁面不再觀察，否則上千個節點會一直留在觀察器裡
         pagesBox.innerHTML = '';
         setStatus('');
+        stagesData = null;
+        renderStages();
         current = null;
     }
     function showEmpty() {
@@ -808,6 +915,7 @@
         $('page-total').textContent = '—';
         $('empty').hidden = false;
         renderSidebar();
+        loadNotes(true);
     }
 
     // ---------- 閱讀位置：記住頁碼，並讓細翻跟著目前頁 ----------
@@ -818,6 +926,8 @@
             const page = currentPage();
             $('page-input').value = page + 1;
             settledPage = page;
+            notesPageChanged(page);
+            renderStages();
             [page - 1, page, page + 1].forEach((p) => { const holder = holderOf(p); if (holder) ensureOcrLayer(holder); });
             if (holdPosition === current.name) {  // 引用跳轉：不改記住的位置，只讓細翻跟著目前頁
                 api(`${docApi(current.name)}/focus`, { page }).catch(() => {});
@@ -853,10 +963,41 @@
 
     // ---------- 細翻狀態 ----------
     function setStatus(text) { $('status').textContent = text; }
+    // 工具列狀態格：只顯示目前頁的階段。紅 未解析 → 黃 OCR完成（掃描頁已辨識文字）→ 綠 細掃完成（所在分段已解析）
+    // → 灰 整本解析完成（整本通過完成檢查，之後不再背景處理）
+    let stagesData = null;
+    function renderStages(stages) {
+        if (stages !== undefined) stagesData = stages;
+        const box = $('stages');
+        const st = stagesData;
+        box.hidden = !st || !current;
+        if (box.hidden) return;
+        const page = settledPage ?? currentPage();  // 0 起算
+        const start = page - page % st.chunk_pages;
+        const scanned = st.textless.includes(page);
+        const summary = `整本：已解析 ${st.parse[0]}/${st.parse[1]} 段、已細翻 ${st.fine[0]}/${st.fine[1]} 段`
+            + (st.textless.length ? `、掃描頁 OCR ${st.ocr.length}/${st.textless.length} 頁` : '');
+        let level, label, tip;
+        if (st.complete) {
+            [level, label, tip] = ['whole', '整本解析完成', '整本已解析、OCR 完並通過檢查，之後不再背景解析與 OCR'];
+        } else if (st.whole || st.chunks.includes(start)) {
+            [level, label, tip] = ['parsed', '細掃完成', '本頁已用 MinerU 解析'];
+        } else if (scanned && st.ocr.includes(page)) {
+            [level, label, tip] = ['ocr', 'OCR完成', '本頁是掃描頁，已辨識文字，還沒解析'];
+        } else {
+            [level, label, tip] = ['none', '未解析', st.skipped.includes(start) ? '本頁解析逾時，目前用粗翻（Shift+\\ 可重試）'
+                : scanned ? '本頁是掃描頁，還沒辨識文字，也還沒解析' : '本頁還沒解析'];
+        }
+        if (!st.complete && st.issues?.length) tip += `\n尚未通過整本檢查：${st.issues.join('；')}`;
+        box.dataset.level = level;
+        box.textContent = label;
+        box.title = `${tip}\n${summary}`;
+    }
     let statusText = '';
     const handlers = {
         progress(msg) {
-            if (!statusText) setStatus(msg.pending || currentMode() !== 'auto' ? '' : '已全部細翻');
+            renderStages(msg.stages);
+            if (!statusText) setStatus(msg.pending || !['auto', 'ahead'].includes(currentMode()) ? '' : '已全部細翻');
         },
         status(msg) { statusText = msg.text; setStatus(msg.text); },
         fine(msg) {
@@ -1060,6 +1201,18 @@
             ctrlAlone = false;
             shiftCtrl = false;
         }
+    });
+    // Shift+\：重新解析滑鼠所在頁（不在頁面上時用目前頁）的那一段，給沒有細翻到的頁重來一次
+    document.addEventListener('keydown', async (e) => {
+        if (e.code !== 'Backslash' || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey || e.repeat || typing() || !current?.pages.length) return;
+        e.preventDefault();
+        const under = document.elementFromPoint(mouse.x, mouse.y)?.closest('.pdf-page');
+        const page = under ? Number(under.dataset.page) : currentPage();
+        try {
+            const r = await api(`${docApi(current.name)}/reparse`, { page });
+            const what = r.mode === 'parse' ? '重新解析' : '重新解析，之後細翻';
+            notify(`第 ${r.start + 1}–${r.end + 1} 頁已排入${what}；原文沒變的段落沿用原本的譯文`);
+        } catch (err) { notify(`無法重新解析：${err.message}`); }
     });
     document.addEventListener('keyup', (e) => {
         if ((e.key === 'Control' || e.key === 'Shift') && shiftCtrl) {
@@ -1412,14 +1565,8 @@
                 const item = { title: node.title || '（無標題）', depth, page: null, y: 0 };
                 items.push(item);
                 try {
-                    const dest = typeof node.dest === 'string' ? await owner.pdf.getDestination(node.dest) : node.dest;
-                    if (dest) {
-                        item.page = typeof dest[0] === 'number' ? dest[0] : await owner.pdf.getPageIndex(dest[0]);
-                        if (dest[1]?.name === 'XYZ' && typeof dest[3] === 'number') {
-                            const view = await pageView(owner, item.page);
-                            item.y = Math.min(Math.max(1 - dest[3] / view.height, 0), 1);
-                        }
-                    }
+                    const spot = node.dest ? await destSpot(owner, node.dest) : null;
+                    if (spot) Object.assign(item, spot);
                 } catch (e) { /* 壞掉的目的地：照樣列出，但不能跳 */ }
                 if (node.items?.length) await walk(node.items, depth + 1, items.length - 1);
             }
@@ -1656,7 +1803,7 @@
         $('lookup').hidden = false;
         $('lookup-term').textContent = text;
         $('lookup-zh').textContent = '查詢中…';
-        const useLocal = ['auto', 'ctrl'].includes(currentMode());  // 只解析或關閉細翻時不用本機模型，只顯示 Google 譯名
+        const useLocal = ['auto', 'ctrl', 'ahead'].includes(currentMode());  // 只解析或關閉細翻時不用本機模型，只顯示 Google 譯名
         $('lookup-more').textContent = useLocal ? '本機模型正在依上下文補充…' : '';
         $('lookup-sentences').innerHTML = '';
         api('/api/lookup', { term: text })
@@ -1799,43 +1946,319 @@
         const valid = values.length === 4 && values.every(Number.isFinite) && values[2] > values[0] && values[3] > values[1];
         return valid ? values : undefined;
     }
-    async function jumpTo({ name, page, bbox }) {
+    // smooth：同一份文件、距離不超過 GLIDE_PAGES 頁時平移過去，看得出目標和目前位置的關係；
+    // 再遠就直接跳，否則平移經過的每一頁都會被 lazy 觀察器排進渲染（上千頁的書會卡住）
+    const GLIDE_PAGES = 5;
+    async function jumpTo({ name, page, bbox }, { smooth = false } = {}) {
         const doc = app.docs.find((d) => d.name === name);
         if (!doc?.has_pdf) { notify(doc ? '找不到這份文件的 PDF' : '找不到文件'); return; }
         const index = Number(page) - 1;
         holdPosition = name;
-        if (current?.name !== name) {
+        const sameDoc = current?.name === name;
+        if (!sameDoc) {
             keepOpen(name);
             await openDoc(name, index);
         }
         if (current?.name !== name || !current.pages.length) return;
         if (!Number.isInteger(index) || !current.pages.includes(index)) { notify('頁碼超出範圍'); return; }
-        scrollToPage(index);
+        const glide = smooth && sameDoc && Math.abs(index - currentPage()) <= GLIDE_PAGES;
         const box = parseBbox(bbox);
-        if (box === undefined) { notify('框的座標格式錯誤，只捲到該頁'); return; }
-        if (box) await markCitation(index, box);
+        if (box === undefined) { notify('框的座標格式錯誤，只捲到該頁'); scrollToPage(index); return; }
+        if (box) { await markCitation(index, box, glide); return; }
+        const holder = holderOf(index);
+        viewer.scrollTo({ top: holder.offsetTop - 12, behavior: glide ? 'smooth' : 'auto' });
     }
-    async function markCitation(index, [x0, y0, x1, y1]) {
+    async function markCitation(index, [x0, y0, x1, y1], glide = false) {
         const view = (await current.pdf.getPage(index + 1)).getViewport({ scale: 1 });
-        if (x0 < -1 || y0 < -1 || x1 > view.width + 1 || y1 > view.height + 1) { notify('框超出頁面範圍，只捲到該頁'); return; }
+        if (x0 < -1 || y0 < -1 || x1 > view.width + 1 || y1 > view.height + 1) { notify('框超出頁面範圍，只捲到該頁'); scrollToPage(index); return; }
         Object.assign(citationBox.style, {
             left: `${x0 / view.width * 100}%`, top: `${y0 / view.height * 100}%`,
             width: `${(x1 - x0) / view.width * 100}%`, height: `${(y1 - y0) / view.height * 100}%`,
         });
         const holder = holderOf(index);
         holder.querySelector('.overlay-layer').append(citationBox);
+        citationBox.classList.remove('flash');
+        void citationBox.offsetWidth;  // 重新觸發動畫：連點同一個引用也會再閃一次
+        citationBox.classList.add('flash');
         // 框放在視窗上方 1/3 處，這也是判斷目前頁的位置
-        viewer.scrollTop = holder.offsetTop + holder.clientHeight * (y0 / view.height) - viewer.clientHeight / 3;
+        const top = holder.offsetTop + holder.clientHeight * (y0 / view.height) - viewer.clientHeight / 3;
+        viewer.scrollTo({ top, behavior: glide ? 'smooth' : 'auto' });
+    }
+
+    // ---------- 解說面板：顯示 notes/ 裡 Claude Code 寫的解說檔（只讀，格式見 docs/explanations.md） ----------
+    // 列表每 3 秒重抓一次（伺服器只重讀改過的檔案），Claude 寫好新檔幾秒內就出現；點引用在閱讀器裡跳到原位並畫框。
+    const notes = { open: false, docName: null, list: [], root: '', sig: '', detail: null, page: null };
+    function storedNotesOpen() { try { return localStorage.getItem('paperai-notes-open') === '1'; } catch { return false; } }
+    function setNotesOpen(open) {
+        if (!open) setNotesMax(false);
+        notes.open = open;
+        $('notes-panel').hidden = !open;
+        $('open-notes').classList.toggle('active', open);
+        try { localStorage.setItem('paperai-notes-open', open ? '1' : '0'); } catch { /* 無痕視窗等情況不記也沒關係 */ }
+        fitPages();
+        if (open) loadNotes(true);
+    }
+    const pageRange = (pages) => !pages.length ? '' : pages.length === 1 ? `第 ${pages[0]} 頁`
+        : pages.every((p, i) => i === 0 || p === pages[i - 1] + 1) ? `第 ${pages[0]}–${pages[pages.length - 1]} 頁` : `第 ${pages.join('、')} 頁`;
+    // 面板關著也要抓：PDF 上的解說標記不依賴面板
+    async function loadNotes(force = false) {
+        const name = current?.name || null;
+        // 換文件時先保留正在看的解說：點了引用到另一份文件的引用，解說也列在那份文件下，留在原內容才不會跳回列表
+        if (name !== notes.docName) { notes.docName = name; notes.list = []; notes.sig = ''; force = true; }
+        if (!name) { notes.detail = null; renderNotes(); return; }
+        if (!current.pages.length) return;  // 文件還在載入；openDoc 載完會再呼叫
+        let data;
+        try { data = await api(`${docApi(name)}/notes`); } catch (e) { if (force) notify(`無法讀取解說：${e.message}`); return; }
+        if (current?.name !== name) return;
+        const sig = JSON.stringify(data.notes.map((n) => [n.id || n.file, n.mtime]));
+        if (!force && sig === notes.sig) return;
+        notes.sig = sig;
+        notes.list = data.notes;
+        notes.root = data.root;
+        renderNoteMarks();
+        if (notes.detail) {
+            const fresh = data.notes.find((n) => n.id === notes.detail.id);
+            if (!fresh) { if (!force) notify('這份解說已被刪除或改了 id'); notes.detail = null; }
+            else if (fresh.mtime !== notes.detail.mtime) { await openNote(fresh.id, true); return; }
+            else return;  // 內容沒變，留在原本的解說
+        }
+        renderNotes();
+    }
+    setInterval(() => { if (current && document.visibilityState === 'visible') loadNotes(); }, 3000);
+    function notesPageChanged(page) {
+        if (notes.page === page) return;
+        notes.page = page;
+        if (notes.open && !notes.detail) renderNotes();
+    }
+    function renderNotes() {
+        $('notes-back').hidden = !notes.detail;
+        if (notes.detail) return;  // 內容頁由 openNote 畫
+        $('notes-heading').textContent = '解說';
+        const body = $('notes-body');
+        if (!current) { body.innerHTML = '<p class="doc-note">先開啟一份文件。</p>'; return; }
+        // 用最後回報的目前頁：解說放大時 PDF 隱藏，currentPage() 量不到位置
+        const here = (notes.page ?? (current.pages.length ? currentPage() : 0)) + 1;
+        const rows = (list) => list.map((n) => n.error
+            ? `<div class="note-item note-error"><strong>${escapeHtml(n.file)}</strong><span class="note-meta">格式錯誤：${escapeHtml(n.error)}</span></div>`
+            : `<button class="note-item${n.pages.includes(here) ? ' here' : ''}" data-note="${escapeHtml(n.id)}">
+                ${n.pages.includes(here) ? '<span class="note-here">本頁</span>' : ''}<strong>${escapeHtml(n.title)}</strong>
+                ${n.question ? `<span class="note-meta">${escapeHtml(n.question)}</span><br>` : ''}
+                <span class="note-meta">${escapeHtml(pageRange(n.pages))}${n.updated ? `・${escapeHtml(n.updated)}` : ''}</span></button>`).join('');
+        const ok = notes.list.filter((n) => !n.error).sort((a, b) => (a.pages[0] ?? 0) - (b.pages[0] ?? 0));
+        const onPage = ok.filter((n) => n.pages.includes(here)), others = ok.filter((n) => !n.pages.includes(here));
+        const broken = notes.list.filter((n) => n.error);
+        if (!notes.list.length) {
+            body.innerHTML = `<p class="doc-note">這份文件還沒有解說。在 Claude Code 問問題並請它存成解說，幾秒內就會出現在這裡。</p>
+                <p class="doc-note">解說資料夾：${escapeHtml(notes.root)}</p>`;
+            return;
+        }
+        body.innerHTML = (onPage.length ? `<div class="notes-section">第 ${here} 頁</div>${rows(onPage)}` : '')
+            + (others.length ? `<div class="notes-section">${onPage.length ? '其他頁' : '全部'}</div>${rows(others)}` : '')
+            + (broken.length ? `<div class="notes-section">無法讀取</div>${rows(broken)}` : '');
+    }
+    // PDF → 解說：被解說引用的段落右側畫一個小標記；同一個位置被好幾份解說引用時合成一個
+    async function renderNoteMarks() {
+        const owner = current;
+        if (!owner?.pdf) return;
+        pagesBox.querySelectorAll('.note-mark').forEach((m) => m.remove());
+        const spots = new Map();
+        notes.list.filter((n) => !n.error).forEach((n) => (n.marks || []).forEach((m) => {
+            const key = `${m.page}:${m.bbox.join(',')}`;
+            if (!spots.has(key)) spots.set(key, { page: m.page - 1, bbox: m.bbox, items: [] });
+            spots.get(key).items.push({ id: n.id, title: n.title, n: m.n });
+        }));
+        for (const spot of spots.values()) {
+            const holder = holderOf(spot.page);
+            if (!holder) continue;  // 頁碼範圍文件不含這一頁
+            const view = await pageView(owner, spot.page);
+            if (current !== owner) return;
+            const [x0, y0, x1] = spot.bbox;
+            const mark = document.createElement('button');
+            mark.type = 'button';
+            mark.className = 'note-mark';
+            mark.textContent = spot.items.length > 1 ? `解 ${spot.items.length}` : '解';
+            mark.title = spot.items.map((it) => `解說：${it.title}`).join('\n');  // 標題只放 title（純文字）
+            // 放在段落右邊；段落太靠右時放進段落右上角
+            const right = Math.min(x1 / view.width * 100 + 0.6, 96.5);
+            Object.assign(mark.style, { left: `${Math.max(right, x0 / view.width * 100)}%`, top: `${y0 / view.height * 100}%` });
+            mark.noteItems = spot.items;
+            holder.querySelector('.note-marks').append(mark);
+        }
+    }
+    // 標記上的按下與放開不往下傳，否則文件層的 mouseup 會當成點在頁面上（關選單、開標記選單）
+    ['mousedown', 'mouseup'].forEach((type) => pagesBox.addEventListener(type, (e) => {
+        if (e.target.closest('.note-mark')) e.stopPropagation();
+    }));
+    pagesBox.addEventListener('click', async (e) => {
+        const mark = e.target.closest('.note-mark');
+        if (!mark) return;
+        const items = mark.noteItems;
+        if (!notes.open) setNotesOpen(true);
+        if (items.length > 1) {  // 好幾份解說引用同一段：回到列表，它們都在「本頁」
+            notes.detail = null;
+            renderNotes();
+            return;
+        }
+        await openNote(items[0].id, false, items[0].n);
+    });
+    async function openNote(id, keepScroll = false, focusCite = null) {
+        let note;
+        try { note = await api(`/api/notes/${encodeURIComponent(id)}`); } catch (e) { notify(e.message); return; }
+        const top = $('notes-body').scrollTop;
+        notes.detail = note;
+        $('notes-back').hidden = false;
+        $('notes-heading').textContent = note.title;
+        const pages = pageRange(note.pages);
+        $('notes-body').innerHTML = `<p class="note-meta">${note.question ? `問題：${escapeHtml(note.question)}<br>` : ''}${escapeHtml(pages)}${note.updated ? `・${escapeHtml(note.updated)}` : ''}</p>
+            <div class="note-content">${note.html}</div>`;
+        // 引文只用 title 屬性顯示（純文字），不放進 HTML
+        $('notes-body').querySelectorAll('.note-cite').forEach((b) => {
+            const c = note.citations[b.dataset.cite];
+            b.title = `第 ${c.page} 頁${c.verified === 'exact' ? '' : '（位置未核對）'}\n${c.quote}`;
+        });
+        $('notes-body').scrollTop = keepScroll ? top : 0;
+        const typeset = window.MathJax?.typesetPromise?.([$('notes-body')]).catch(() => {});
+        if (focusCite !== null) {
+            // 從 PDF 標記打開：捲到講這一段的引用並閃一下。等公式排好再捲，位置才不會被撐開的公式推走
+            await typeset;
+            const target = $('notes-body').querySelector(`.note-cite[data-cite="${Number(focusCite)}"]`);
+            if (target) {
+                target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                target.classList.remove('flash');
+                void target.offsetWidth;
+                target.classList.add('active', 'flash');
+            }
+        }
+    }
+    $('open-notes').addEventListener('click', () => setNotesOpen(!notes.open));
+    // 放大：解說佔滿閱讀區（PDF 隱藏）；還原時重排 PDF
+    function setNotesMax(max) {
+        if (document.body.classList.contains('notes-max') === max) return;
+        document.body.classList.toggle('notes-max', max);
+        $('notes-max').textContent = max ? '⤡' : '⤢';
+        $('notes-max').title = max ? '還原（顯示 PDF）' : '放大解說（佔滿閱讀區）';
+        if (!max) fitPages();
+    }
+    $('notes-max').addEventListener('click', () => setNotesMax(!document.body.classList.contains('notes-max')));
+    // 拖曳左邊框調寬度：拖曳中只改面板寬度，放開才重排 PDF（重排會重畫頁面）；寬度記在瀏覽器，雙擊恢復預設
+    const NOTES_MIN = 260;
+    function applyNotesWidth(width) {
+        if (!width) { $('notes-panel').style.width = ''; return; }
+        const max = Math.max(NOTES_MIN, window.innerWidth - ($('sidebar').offsetWidth || 0) - 240);  // PDF 至少留 240px
+        $('notes-panel').style.width = `${Math.min(Math.max(width, NOTES_MIN), max)}px`;
+    }
+    try { applyNotesWidth(Number(localStorage.getItem('paperai-notes-width')) || 0); } catch { /* 沒有就用預設寬度 */ }
+    $('notes-resizer').addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        const handle = $('notes-resizer');
+        handle.setPointerCapture(e.pointerId);
+        handle.classList.add('dragging');
+        document.body.classList.add('notes-resizing');
+        const move = (ev) => applyNotesWidth(window.innerWidth - ev.clientX);
+        const up = () => {
+            handle.removeEventListener('pointermove', move);
+            handle.removeEventListener('pointerup', up);
+            handle.removeEventListener('pointercancel', up);
+            handle.classList.remove('dragging');
+            document.body.classList.remove('notes-resizing');
+            try { localStorage.setItem('paperai-notes-width', String(parseInt($('notes-panel').style.width, 10) || '')); } catch { /* 不記也沒關係 */ }
+            fitPages();
+        };
+        handle.addEventListener('pointermove', move);
+        handle.addEventListener('pointerup', up);
+        handle.addEventListener('pointercancel', up);
+    });
+    $('notes-resizer').addEventListener('dblclick', () => {
+        applyNotesWidth(0);
+        try { localStorage.removeItem('paperai-notes-width'); } catch { /* 不記也沒關係 */ }
+        fitPages();
+    });
+    $('notes-close').addEventListener('click', () => setNotesOpen(false));
+    $('notes-back').addEventListener('click', () => { notes.detail = null; renderNotes(); $('notes-body').scrollTop = 0; });
+    $('notes-body').addEventListener('click', (e) => {
+        const item = e.target.closest('[data-note]');
+        if (item) { openNote(item.dataset.note); return; }
+        const cite = e.target.closest('.note-cite');
+        if (cite && notes.detail) {
+            setNotesMax(false);  // 放大時 PDF 是隱藏的，先還原才看得到跳過去的位置
+            const c = notes.detail.citations[cite.dataset.cite];
+            $('notes-body').querySelectorAll('.note-cite.active').forEach((b) => b.classList.remove('active'));
+            cite.classList.add('active');
+            citationBox.remove();
+            const spot = { page: c.page, bbox: c.bbox ? c.bbox.join(',') : null };
+            // 引用可能在另一份文件：書庫裡有就切過去開（jumpTo 只在同一份文件時平移），沒有就走 ?pdf= 的確認加入
+            const name = c.target.doc || (!c.target.pdf ? current?.name : null);
+            if (name) jumpTo({ ...spot, name }, { smooth: true });
+            else jumpToPdf({ ...spot, pdf: c.target.pdf });
+            return;
+        }
+        const link = e.target.closest('a[href]');
+        if (!link) return;
+        e.preventDefault();
+        let url;
+        try { url = new URL(link.getAttribute('href'), location.href); } catch { return; }
+        const params = url.searchParams;
+        const local = ['127.0.0.1', 'localhost'].includes(url.hostname) && url.pathname === '/';
+        if (local && params.has('doc')) {
+            jumpTo({ name: params.get('doc'), page: params.get('page'), bbox: params.get('bbox') }, { smooth: true });
+        } else if (local && params.has('pdf')) {
+            jumpToPdf({ pdf: params.get('pdf'), page: params.get('page'), bbox: params.get('bbox') });
+        } else if (['http:', 'https:'].includes(url.protocol)) {
+            window.open(url.href, '_blank', 'noopener');
+        }
+    });
+    if (storedNotesOpen()) setNotesOpen(true);
+
+    // ---------- 程式更新後自動重新載入 ----------
+    // 伺服器的 version 是啟動時間加上前端檔案的修改時間：改了前端，或伺服器換成新版本（paperai/autoreload.py），都會變。
+    // 變了就等使用者停手（沒有選取、沒有開著的對話框、沒有在輸入，3 秒沒有操作）再重新載入，回到同一份文件的同一個位置。
+    let codeVersion = null, reloadPending = false, lastInputAt = Date.now(), mouseHeld = false;
+    ['keydown', 'wheel', 'mousemove', 'touchstart'].forEach((type) =>
+        document.addEventListener(type, () => { lastInputAt = Date.now(); }, { passive: true, capture: true }));
+    document.addEventListener('mousedown', () => { mouseHeld = true; lastInputAt = Date.now(); }, true);
+    document.addEventListener('mouseup', () => { mouseHeld = false; lastInputAt = Date.now(); }, true);
+    function userBusy() {
+        const sel = getSelection();
+        const active = document.activeElement;
+        return mouseHeld || Date.now() - lastInputAt < 3000 || (sel && !sel.isCollapsed)
+            || !!document.querySelector('.modal-backdrop:not([hidden])') || !$('settings-panel').hidden
+            || !!active?.matches('input, textarea, select, [contenteditable="true"]');
+    }
+    async function checkVersion() {
+        if (!reloadPending) {
+            let version;
+            try { version = (await fetch('/api/version').then((r) => r.json())).version; } catch { return; }  // 伺服器正在換版本
+            if (codeVersion === null) codeVersion = version;
+            reloadPending = version !== codeVersion;
+        }
+        if (!reloadPending || document.visibilityState !== 'visible' || userBusy()) return;
+        sessionStorage.setItem('paperai-reload', JSON.stringify({ name: current?.name || null, scroll: viewer.scrollTop }));
+        location.reload();
+    }
+    setInterval(checkVersion, 2000);
+    checkVersion();
+    function takeReload() {
+        const raw = sessionStorage.getItem('paperai-reload');
+        sessionStorage.removeItem('paperai-reload');
+        try { return raw ? JSON.parse(raw) : null; } catch { return null; }
     }
 
     // ---------- 啟動：網址指定位置時跳過去，否則回到上次的檔案 ----------
     (async () => {
+        const reloaded = takeReload();
         await refresh();
         await loadFolders();
         zoom = app.state.zoom || 1;
         $('zoom-label').textContent = `${Math.round(zoom * 100)}%`;
         const jump = readJump();
         if (jump) { await (jump.name ? jumpTo(jump) : jumpToPdf(jump)); return; }  // 兩者都有時以 doc 為準
+        if (reloaded) {  // 程式更新後自動重新載入：回到這個分頁原本的文件與捲動位置（多分頁時各自不同）
+            if (reloaded.name && app.docs.some((d) => d.name === reloaded.name && d.has_pdf)) {
+                await openDoc(reloaded.name);
+                if (current?.name === reloaded.name) { viewer.scrollTop = reloaded.scroll; reportPosition(); }
+            }
+            return;
+        }
         if (app.docs.some((d) => d.name === app.state.last && d.has_pdf)) {
             if (!app.state.files.includes(app.state.last)) keepOpen(app.state.last);  // 上次從資料夾開的文件也要出現在清單
             openDoc(app.state.last);

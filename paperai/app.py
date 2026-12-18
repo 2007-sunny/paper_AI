@@ -13,13 +13,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-import ollama
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from . import claude_assist, config, library, picker, rough
+from . import claude_assist, config, library, notes, picker, rough
 from .convert import _page_indices, normalize_pages
 from .llm import active_model
 from .render import render_markdown
@@ -38,6 +37,13 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="PaperAI", lifespan=lifespan)
+
+
+@app.get("/api/version")
+def code_version():
+    """前端用來發現程式已更新（自動重新載入）。"""
+    from . import autoreload
+    return {"version": autoreload.page_version()}
 
 
 @app.middleware("http")
@@ -116,6 +122,7 @@ def _check_mode(mode: str) -> None:
 
 def _installed_models() -> list:
     try:
+        import ollama  # 延後匯入，加快服務啟動
         return [m.model for m in ollama.list().models]
     except Exception as e:
         raise HTTPException(503, f"無法連線到 Ollama：{e}")
@@ -400,6 +407,26 @@ def delete_bookmark(bookmark_id: int):
     return {"ok": True}
 
 
+# ---------- 解說檔（notes/，只讀；格式見 docs/explanations.md） ----------
+
+@app.get("/api/docs/{name}/notes")
+def doc_notes(name: str):
+    """列出屬於這份文件的解說；前端每隔幾秒呼叫，比對 mtime 決定要不要重畫。"""
+    _known_doc(name)
+    return {"root": str(config.NOTES_ROOT), "notes": [notes.summary(e) for e in notes.for_doc(name)]}
+
+
+@app.get("/api/notes/{note_id}")
+def get_note(note_id: str):
+    e = notes.find(note_id)
+    if not e:
+        raise HTTPException(404, "找不到這份解說（可能已被刪除或改了 id）")
+    # 每個引用附上要跳去的文件（target）：可能是主文件以外的文件，前端點了會切過去開
+    targets = notes.jump_targets(e)
+    return {**notes.summary(e), "doc": e["doc"], "html": notes.render(e),
+            "citations": {str(n): {**c, "target": targets[n]} for n, c in e["citations"].items()}}
+
+
 @app.get("/api/docs/{name}/info")
 def doc_info(name: str):
     import fitz
@@ -425,9 +452,13 @@ def doc_pdf(name: str):
 @app.get("/api/docs/{name}/pages/{page}")
 def doc_page(name: str, page: int):
     try:
-        return _page_blocks(name, page)
+        result = _page_blocks(name, page)
     except IndexError:
         raise HTTPException(404, "沒有這一頁")
+    session = worker.loaded_session(name)
+    if session and result.get("ocr_lines"):  # 掃描頁剛有了 OCR：等著它的分段可以重新分配頁碼
+        session.ocr_done(page)
+    return result
 
 
 @app.get("/api/docs/{name}/pages/{page}/figures/{index}.png")
@@ -492,6 +523,20 @@ def doc_focus(name: str, req: FocusRequest):
     worker.session(name).set_focus(list(range(req.page, req.page + lookahead + 1)))
     worker.notify()
     return {"ok": True}
+
+
+@app.post("/api/docs/{name}/reparse")
+def doc_reparse(name: str, req: FocusRequest):
+    """Shift+\\：重新解析這一頁所在的分段（0 起算頁碼）。原文沒變的區塊沿用譯文，不重新翻譯。"""
+    _pdf(name)
+    try:
+        result = worker.session(name).reparse(req.page)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    worker.notify()
+    return result
 
 
 @app.get("/api/docs/{name}/events")
@@ -610,6 +655,7 @@ EXPLAIN_SCHEMA = {
 def explain_word(payload: ExplainRequest):
     user_content = f"Term: {payload.term}\n" + (f"Context: {payload.context}" if payload.context else "")
     try:
+        import ollama
         response = ollama.chat(
             model=active_model(),
             messages=[{"role": "system", "content": EXPLAIN_PROMPT}, {"role": "user", "content": user_content}],

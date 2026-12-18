@@ -9,6 +9,7 @@ Marker 的 Markdown 沒有頁碼，依序使用三種線索：
 import json
 import re
 import unicodedata
+from pathlib import Path
 
 _IMAGE_PAGE_RE = re.compile(r"_page_(\d+)_")
 _WORD_RE = re.compile(r"[a-z]{3,}")
@@ -71,23 +72,65 @@ def _page_range(meta_path, blocks) -> list:
     return list(range(min(found), max(found) + 1)) if found else [0]
 
 
-def _pdf_page_words(pdf_path, pages: list) -> dict:
+TEXTLESS_WORDS = 5  # 文字層少於這麼多個單字就當作沒有文字層（掃描檔），改用 OCR 快取的文字
+
+
+def ocr_cache_lines(ocr_dir, page: int) -> list:
+    """OCR 快取裡這一頁的文字行；沒有快取時回傳空清單。"""
+    try:
+        saved = json.loads((Path(ocr_dir) / f"{page}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    lines = saved["lines"] if isinstance(saved, dict) else saved
+    return [line[4] for line in lines if line[4].strip()]
+
+
+def ocr_cache_words(ocr_dir, page: int):
+    """OCR 快取（output/<名稱>/ocr/<頁>.json）裡這一頁的單字；沒有快取時回傳 None。"""
+    if not ocr_dir:
+        return None
+    try:
+        saved = json.loads((Path(ocr_dir) / f"{page}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    lines = saved["lines"] if isinstance(saved, dict) else saved
+    return _words(" ".join(line[4] for line in lines))
+
+
+def _pdf_page_words(pdf_path, pages: list, ocr_dir=None, missing: list = None) -> dict:
+    """每頁的單字。沒有文字層的頁改用 OCR 快取；兩者都沒有的頁記進 missing（OCR 補上後要重新分配頁碼）。"""
     import pypdfium2 as pdfium  # Marker 的依賴
     pdf = pdfium.PdfDocument(str(pdf_path))
     try:
-        return {p: _words(pdf[p].get_textpage().get_text_bounded()) for p in pages if p < len(pdf)}
+        result = {}
+        for p in pages:
+            if p >= len(pdf):
+                continue
+            words = _words(pdf[p].get_textpage().get_text_bounded())
+            if len(words) < TEXTLESS_WORDS:
+                ocr = ocr_cache_words(ocr_dir, p)
+                if ocr is not None:
+                    words = ocr
+                elif missing is not None:
+                    missing.append(p)
+            result[p] = words
+        return result
     finally:
         pdf.close()
 
 
-def assign_pages(blocks: list, meta_path, pdf_path=None, pages: list = None) -> list:
-    """回傳文件涵蓋的頁碼清單，並在每個區塊寫入 block["page"]；分段轉檔時由 pages 指定範圍。"""
+def assign_pages(blocks: list, meta_path, pdf_path=None, pages: list = None, ocr_dir=None, missing: list = None) -> list:
+    """回傳文件涵蓋的頁碼清單，並在每個區塊寫入 block["page"]；分段轉檔時由 pages 指定範圍。
+
+    掃描檔沒有文字層，比不出頁碼時所有區塊都會留在第一頁；ocr_dir 有該頁的 OCR 快取就改用 OCR 文字比對。
+    missing 收集沒有文字也沒有 OCR 的頁。
+    """
     pages = pages or _page_range(meta_path, blocks)
     toc = _toc_entries(meta_path)
     page_words = {}
     if pdf_path:
         try:
-            page_words = _pdf_page_words(pdf_path, pages)
+            page_words = _pdf_page_words(pdf_path, pages, ocr_dir, missing)
         except Exception as e:
             print(f"    [WARNING] 無法讀取 PDF 文字（{e}），頁碼只依圖片與標題判斷")
 

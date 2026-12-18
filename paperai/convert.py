@@ -16,6 +16,10 @@ import time
 from pathlib import Path
 
 from . import config, library
+
+# PaperAI 用 pythonw（沒有主控台）執行時，主控台程式（mineru.exe 與它啟動的服務）每次都會跳出一個黑色視窗；
+# CREATE_NO_WINDOW 讓它們用隱藏的主控台，子程序也會沿用。
+NO_WINDOW = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 from .marker_server import RESULT_PREFIX
 
 CHUNK_PAGES = 3    # 每段幾頁；段太大會拖慢第一次顯示
@@ -133,7 +137,8 @@ class MarkerService:
                     [sys.executable, "-m", "paperai.marker_server"], cwd=config.PROJECT_ROOT,
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                     text=True, encoding="utf-8", errors="replace",
-                    env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
+                    creationflags=NO_WINDOW,
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"})
             job = {"pdf": str(pdf_path), "pages": pages, "force_ocr": text_layer_is_broken(pdf_path, pages)}
             self.proc.stdin.write(json.dumps(job, ensure_ascii=False) + "\n")
             self.proc.stdin.flush()
@@ -194,6 +199,7 @@ class MineruService:
         config.MINERU_WORK.mkdir(parents=True, exist_ok=True)
         return subprocess.run([str(config.MINERU_EXE), *args], capture_output=True, text=True, timeout=timeout,
                               cwd=config.MINERU_WORK, encoding="utf-8", errors="replace",
+                              creationflags=NO_WINDOW,
                               env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "NO_COLOR": "1"})
 
     def _start(self):
@@ -221,7 +227,8 @@ class MineruService:
             [str(config.MINERU_EXE), "parse", str(source), "--tier", "standard", "--pages", "all", "--force",
              "--wait", str(timeout), "--output", str(target)],
             cwd=config.MINERU_WORK, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "NO_COLOR": "1"})
+            creationflags=NO_WINDOW,
+                              env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "NO_COLOR": "1"})
         try:
             output = self.proc.communicate(timeout=timeout + 10)[0]
         except subprocess.TimeoutExpired:

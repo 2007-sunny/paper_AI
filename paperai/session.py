@@ -3,7 +3,8 @@
 
 單一 Worker 執行緒處理所有 GPU 工作，而且只處理有人正在閱讀的文件：
 細翻模式 auto 依序處理目前頁與後面幾頁，缺少分段就先轉檔，再細翻這一頁，離開後不再排隊；
-ctrl 只處理按過 Ctrl 的段落；off 完全不用 GPU。
+ctrl 只處理按過 Ctrl 的段落；off 完全不用 GPU；ahead（背景預先處理）前景同 auto，
+空閒時從閱讀位置往後解析整份文件（不在背景細翻），另有一條 OCR 執行緒（只用 CPU）替掃描頁做 OCR。
 粗翻由 API 執行緒即時處理，不經過這裡。細翻完成後以事件通知閱讀器（SSE），並定期寫回 knowledge JSON。
 """
 import copy
@@ -13,6 +14,7 @@ import threading
 import time
 import traceback
 import unicodedata
+from pathlib import Path
 
 from . import config, library
 from .blocks import TRANSLATABLE_TYPES, parse_blocks
@@ -20,7 +22,7 @@ from .convert import CHUNK_PAGES, OVERLAP_PAGES, ChunkCancelled, ChunkTimeout, c
 from .llm import save_json_atomic, unload_model
 from .pages import _block_text, _words, assign_pages, word_list
 from .pipeline import build_knowledge, prepare, restore_translations
-from .rough import fix_font
+from .rough import ensure_ocr, fix_font, needs_ocr
 from .translator import TranslationCache, translate_block, untranslated
 
 SAVE_INTERVAL = 5.0     # 翻譯中最多每幾秒寫回一次 knowledge JSON
@@ -30,6 +32,7 @@ EDGE_WORDS = 8          # 擷取內容時，用選取開頭與結尾各幾個單
 _MD_MATH_RE = re.compile(r"\$\$.+?\$\$|\$[^$\n]+\$", re.S)
 _MD_CHUNK_RE = re.compile(r"\$\$.+?\$\$|\$[^$\n]+\$|\S+", re.S)  # 以空白分開的片段，公式算一段
 _LETTERS_RE = re.compile(r"[^\W\d_]+")
+_CHUNK_ID_RE = re.compile(r"c(\d+)b(\d+)$")
 
 
 def _md_words(md: str) -> list:
@@ -112,16 +115,28 @@ class DocSession:
         self.retried = set()  # 細翻沒翻成中文、已重翻過一次的區塊
         self.blocks, self.by_id, self.order, self.originals, self.pending = [], {}, [], {}, set()
         self.focus = []
+        self.converting = None  # 正在解析的分段起始頁；重新解析時不能丟掉它
         self.requests = []  # ctrl 模式等待處理的 (頁碼, 段落文字)；文字為空表示只需要解析這一頁
+        self.ocr_dir = str(self.doc.output_dir / "ocr")
+        self.ocr_missing = {}  # 分段起始頁 → 分配頁碼時沒有文字層也沒有 OCR 的頁；補齊後重新分配
+        self.reassign = set()  # OCR 補齊、等著重新分配頁碼的分段
+        self.last_page = 0  # 最後回報的閱讀位置，背景預先處理從這裡往後
+        self.textless = None  # 沒有文字層的頁（背景 OCR 第一次需要時才計算）
+        self.ocr_tried = set()
+        self.page_count = _page_count(self.pdf_path)
+        self.complete_path = self.doc.output_dir / "complete.json"
+        self.revision = 0  # 分段、譯文或 OCR 有變動就加一；完成檢查只在變動後重做
+        self.checked = None  # 上次完成檢查時的 revision
+        self.issues = []  # 上次完成檢查沒通過的原因
         if self.whole:
             self.markdown = self.doc.load_markdown()
             self.blocks = parse_blocks(self.markdown)
             # 必須在複製 originals 之前指定頁碼，翻譯完的區塊才會保留
-            assign_pages(self.blocks, self.doc.path("_meta.json"), self.pdf_path)
+            assign_pages(self.blocks, self.doc.path("_meta.json"), self.pdf_path, ocr_dir=self.ocr_dir)
             self._index(self.blocks)
         else:
-            self.markdown = _pdf_text(self.pdf_path)  # 摘要與術語表用，不必等 Marker
-            for path in sorted(self.chunk_dir.glob("*.md")):
+            self.markdown = self._full_text()  # 摘要與術語表用，不必等 Marker
+            for path in sorted(self.chunk_dir.glob("*.md"), key=lambda p: int(p.stem) if p.stem.isdigit() else -1):
                 self._load_chunk(int(path.stem), path.read_text(encoding="utf-8"))
         self.cache = TranslationCache(self.doc.path("_translation_cache_v2.json"))
         self.lock = threading.RLock()
@@ -142,7 +157,112 @@ class DocSession:
     def progress(self) -> dict:
         with self.lock:
             done = sum(1 for bid in self.order if "units" in self.by_id[bid])
-            return {"type": "progress", "done": done, "total": len(self.order), "pending": len(self.pending)}
+            return {"type": "progress", "done": done, "total": len(self.order), "pending": len(self.pending),
+                    "stages": self.stages()}
+
+    def _full_text(self) -> str:
+        """摘要與術語表用的全文，存在 fulltext.json。掃描書逐頁 get_text 很慢（Griffiths 623 頁約 40 秒），
+        PDF 沒換、OCR 快取頁數沒有多出兩成以上就直接讀存檔（背景 OCR 進行中時不要每次開啟都重算）。"""
+        path = self.doc.output_dir / "fulltext.json"
+        key = [_mtime(self.pdf_path), len(self._ocr_cached())]
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            mtime, ocr = data["key"]
+            if mtime == key[0] and ocr >= key[1] * 0.8:
+                return data["text"]
+        except (OSError, ValueError, KeyError):
+            pass
+        text = _pdf_text(self.pdf_path, self.ocr_dir)
+        self.doc.output_dir.mkdir(parents=True, exist_ok=True)
+        save_json_atomic(path, {"key": key, "text": text})
+        return text
+
+    # ---------- 完成檢查 ----------
+
+    def _textless_pages(self) -> list:
+        """沒有文字層的頁；第一次算完存在 ocr/textless.json（PDF 換掉就重算），大文件不必每次開啟都掃一遍。"""
+        if self.textless is None:
+            path = Path(self.ocr_dir) / "textless.json"
+            mtime = _mtime(self.pdf_path)
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if data.get("pdf_mtime") == mtime:
+                    self.textless = data["pages"]
+            except (OSError, ValueError, KeyError):
+                pass
+            if self.textless is None:
+                self.textless = _textless_pages(self.pdf_path)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                save_json_atomic(path, {"pdf_mtime": mtime, "pages": self.textless})
+        return self.textless
+
+    def _ocr_cached(self) -> set:
+        return {int(p.stem) for p in Path(self.ocr_dir).glob("*.json") if p.stem.isdigit()}
+
+    @property
+    def complete(self) -> bool:
+        """整本已通過完成檢查；PDF 之後被換掉（例如重新製作 OCR）就失效。"""
+        try:
+            data = json.loads(self.complete_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return data.get("pdf_mtime") == _mtime(self.pdf_path)
+
+    def _invalidate_complete(self):
+        self.revision += 1
+        self.complete_path.unlink(missing_ok=True)
+
+    def stages(self) -> dict:
+        """工具列狀態格的資料：本頁 OCR、本頁精掃（解析）由前端依目前頁判斷；整本是解析與 OCR 都完成並通過檢查。"""
+        textless = self._textless_pages()
+        cached = self._ocr_cached() if textless else set()
+        starts = range(0, self.page_count, CHUNK_PAGES)
+        return {"textless": textless, "ocr": sorted(p for p in textless if p in cached),
+                "whole": self.whole, "chunk_pages": CHUNK_PAGES, "chunks": sorted(self.chunks),
+                "skipped": sorted(self.skipped), "parse": [len(starts) if self.whole else len(self.chunks), len(starts)],
+                "fine": [sum(1 for bid in self.order if "units" in self.by_id[bid]), len(self.order)],
+                "complete": self.complete, "issues": self.issues}
+
+    def check_complete(self):
+        """沒有工作時由 Worker 呼叫：整本都解析、OCR 完了就檢查一次（不要求細翻完），通過後記在 complete.json，
+        之後背景預先處理與背景 OCR 都略過這份文件。只在上次檢查後有變動時重做。"""
+        with self.lock:
+            if self.checked == self.revision or self.closed:
+                return
+            self.checked = self.revision
+            if self.complete:
+                return
+            issues = []
+            if not self.whole:
+                missing = [s for s in range(0, self.page_count, CHUNK_PAGES) if s not in self.chunks]
+                timeout = [s for s in missing if s in self.skipped]
+                if timeout:
+                    issues.append("解析逾時：第 " + "、".join(f"{s + 1}–{min(s + CHUNK_PAGES, self.page_count)}" for s in timeout[:5])
+                                  + (" 等" if len(timeout) > 5 else "") + " 頁（Shift+\\ 可重試）")
+                if len(missing) > len(timeout):
+                    issues.append(f"還有 {len(missing) - len(timeout)} 段沒有解析")
+            textless = self._textless_pages()
+            if textless:
+                cached = self._ocr_cached()
+                lack = sum(1 for p in textless if p not in cached)
+                if lack:
+                    issues.append(f"還有 {lack} 頁掃描頁沒有 OCR")
+            if self.ocr_missing or self.reassign:
+                issues.append("有分段還沒依 OCR 重新分配頁碼")
+            if not self.order:
+                issues.append("沒有任何解析出的段落")
+            fresh = issues != self.issues
+            self.issues = issues
+            if not issues:
+                kept = sum(1 for bid in self.order
+                           if untranslated(" ".join(u.get("zh", "") for unit in self.by_id[bid].get("units", []) for u in unit)))
+                save_json_atomic(self.complete_path, {
+                    "pdf_mtime": _mtime(self.pdf_path), "checked": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "pages": self.page_count, "blocks": len(self.order), "rough_only": kept})
+        if not issues:
+            self.set_status("整本處理完成，已通過檢查；之後不再背景解析與 OCR")
+        if fresh or not issues:
+            self.broadcast(self.progress())
 
     def _index(self, blocks: list):
         ids = [b["id"] for b in blocks if b["type"] in TRANSLATABLE_TYPES]
@@ -156,13 +276,21 @@ class DocSession:
     def _load_chunk(self, start: int, markdown: str):
         pages = list(range(start, start + CHUNK_PAGES + OVERLAP_PAGES))
         blocks = parse_blocks(markdown)
-        assign_pages(blocks, None, self.pdf_path, pages)
+        missing = []
+        assign_pages(blocks, None, self.pdf_path, pages, ocr_dir=self.ocr_dir, missing=missing)
+        # 有少量文字層的頁（不到 5 個字，例如幾乎空白的頁）不會做 OCR，等它也沒用
+        missing = [p for p in missing if p in set(self._textless_pages())]
+        if missing:
+            self.ocr_missing[start] = set(missing)
+        else:
+            self.ocr_missing.pop(start, None)
         kept = [b for b in blocks if b["page"] < start + CHUNK_PAGES]
         for block in kept:
             block["id"] = f"c{start}{block['id']}"
         self.blocks.extend(kept)
         self._index(kept)
         self.chunks.add(start)
+        self.revision += 1
 
     def _match_blocks(self, page: int, text: str, translated: bool = True) -> list:
         """PDF 段落對應的區塊（依文件順序）；Marker／MinerU 的區塊和 PDF 段落切法不同，依單字重疊比對。
@@ -302,7 +430,7 @@ class DocSession:
         with self.lock:
             missing = [p for p in pages if self._missing_chunk(p) is not None]
             waiting = bool(missing) and self.mode != "off"
-            if self.mode in ("ctrl", "parse"):
+            if self.mode in ("ctrl", "parse", "ahead"):
                 self.requests.extend((p, "") for p in missing if (p, "") not in self.requests)
             blocks = sorted((b for b in self.blocks if b.get("page") in pages), key=lambda b: b["page"])
             scored = [(i, _words(self._source_text(b))) for i, b in enumerate(blocks) if b["type"] in TRANSLATABLE_TYPES]
@@ -351,6 +479,8 @@ class DocSession:
         """閱讀器回報目前頁：只處理這些頁，離開後不再排隊。"""
         with self.lock:
             self.focus = pages
+            if pages:
+                self.last_page = pages[0]
             self.last_active = time.time()
 
     @property
@@ -362,6 +492,99 @@ class DocSession:
         with self.lock:
             if self.mode == "ctrl" and (page, text) not in self.requests:
                 self.requests.append((page, text))
+
+    def reparse(self, page: int) -> dict:
+        """使用者要求重新解析這一頁所在的分段（Shift+\\）：丟掉這段的區塊與 chunks/<起始頁>.md，交給排程重做。
+        也清掉「解析逾時」的標記。譯文不會白費：knowledge 依原文雜湊、翻譯快取依句子，原文沒變的區塊直接沿用。"""
+        if self.whole:
+            raise ValueError("這份文件是整份轉檔的舊格式，沒有分段，不能單頁重新解析")
+        mode = self.mode
+        if mode == "off":
+            raise ValueError("細翻已關閉；請先在「設置」開啟細翻或只解析")
+        start = chunk_start(page)
+        with self.lock:
+            if self.converting == start:
+                raise RuntimeError(f"第 {start + 1}–{start + CHUNK_PAGES} 頁正在解析中")
+            drop = self._drop_chunk(start)
+            self.skipped.discard(start)
+            (self.chunk_dir / f"{start}.md").unlink(missing_ok=True)
+            # auto 跟著 focus 會自己補；ctrl／parse／ahead 要排一個「只解析」的請求
+            if mode in ("ctrl", "parse", "ahead") and (page, "") not in self.requests:
+                self.requests.insert(0, (page, ""))
+            self.last_active = time.time()
+        self.broadcast(self.progress())
+        return {"start": start, "end": start + CHUNK_PAGES - 1, "dropped": len(drop), "mode": mode}
+
+    def _drop_chunk(self, start: int) -> set:
+        """丟掉一個分段的區塊（呼叫端持有鎖），回傳丟掉的區塊 id。"""
+        prefix = f"c{start}b"
+        drop = {b["id"] for b in self.blocks if b["id"].startswith(prefix)}
+        self.blocks = [b for b in self.blocks if b["id"] not in drop]
+        self.order = [bid for bid in self.order if bid not in drop]
+        for bid in drop:
+            self.by_id.pop(bid, None)
+            self.originals.pop(bid, None)
+            self.pending.discard(bid)
+            self.retried.discard(bid)
+        self.chunks.discard(start)
+        self.ocr_missing.pop(start, None)
+        self.reassign.discard(start)
+        self._invalidate_complete()
+        return drop
+
+    def _reassign_chunk(self, start: int):
+        """OCR 補齊後重新分配這個分段的頁碼：從 chunks/<起始頁>.md 重新載入，不重新解析。
+        區塊 id 不變；已完成的譯文先寫回 knowledge，重新載入時依原文雜湊套回。由 Worker 執行緒呼叫。"""
+        path = self.chunk_dir / f"{start}.md"
+        if self.dirty:
+            self.save()
+        with self.lock:
+            self.reassign.discard(start)
+            if self.closed or start not in self.chunks or not path.is_file():
+                return
+            self._drop_chunk(start)
+            self._load_chunk(start, path.read_text(encoding="utf-8"))
+            # _load_chunk 接在最後面；排回文件順序，連續區塊的比對（_match_blocks）與細翻順序才對
+            key = lambda bid: tuple(int(x) for x in _CHUNK_ID_RE.match(bid).groups()) if _CHUNK_ID_RE.match(bid) else (0, 0)
+            self.blocks.sort(key=lambda b: key(b["id"]))
+            self.order.sort(key=key)
+        self.broadcast({"type": "fine", "page": start + 1})  # 讓畫面上這段的細翻重新對應
+        self.broadcast(self.progress())
+
+    def ocr_done(self, page: int):
+        """這一頁有了 OCR 快取（背景 OCR、解析前 OCR 或閱讀時取頁面）：等著它的分段排入重新分配頁碼。"""
+        with self.lock:
+            self.ocr_tried.add(page)
+            self.revision += 1
+            for start, missing in list(self.ocr_missing.items()):
+                missing.discard(page)
+                if not missing:
+                    del self.ocr_missing[start]
+                    self.reassign.add(start)
+        if self.reassign:
+            self.worker.notify()
+        self.broadcast(self.progress())
+
+    def next_ocr_page(self):
+        """背景 OCR 的下一頁：沒有文字層、還沒有快取的頁，從閱讀位置往後，到底再從頭。由 OCR 執行緒呼叫。"""
+        if self.complete:
+            return None
+        self._textless_pages()
+        cached = self._ocr_cached()
+        todo = [p for p in self.textless if p not in cached and p not in self.ocr_tried]
+        if not todo:
+            return None
+        return min(todo, key=lambda p: (p < self.last_page, p))
+
+    def background_summary(self) -> str:
+        parsed = min(len(self.chunks) * CHUNK_PAGES, self.page_count) if not self.whole else self.page_count
+        done = sum(1 for bid in self.order if "units" in self.by_id[bid])
+        parts = [f"已解析 {parsed}/{self.page_count} 頁"]
+        if self._textless_pages():
+            cached = len(set(self.textless) & self._ocr_cached())
+            parts.append(f"OCR {cached}/{len(self.textless)} 頁")
+        parts.append(f"已細翻 {done}/{len(self.order)} 段")
+        return "背景預先處理：" + "・".join(parts)
 
     def _missing_chunk(self, page: int):
         start = chunk_start(page)
@@ -407,24 +630,55 @@ class DocSession:
             self.requests.pop(0)
         return None
 
+    def _ahead_step(self):
+        """ahead 模式的前景：同 auto 跟著閱讀位置，再補擷取內容缺的分段。"""
+        step = self._focus_step()
+        if step:
+            return step
+        while self.requests:
+            page, text = self.requests[0]
+            start = self._missing_chunk(page)
+            if start is not None:
+                return ("chunk", start)
+            self.requests.pop(0)
+        return None
+
+    def _background_step(self):
+        """ahead 模式空閒時：從閱讀位置往後解析還沒解析的分段（到底再從頭）。只解析、不在背景細翻
+        （使用者不要整本都細翻）；細翻只跟著閱讀位置，在前景做。"""
+        if self.mode != "ahead" or not self.focus:  # 閱讀器還沒回報目前頁：先等，才知道從哪裡往後
+            return None
+        if self.complete:  # 已通過完成檢查
+            return None
+        if not self.whole:
+            starts = sorted(range(0, self.page_count, CHUNK_PAGES), key=lambda s: (s < chunk_start(self.last_page), s))
+            start = next((s for s in starts if self._missing_chunk(s) is not None), None)
+            if start is not None:
+                return ("chunk", start)
+        return None
+
     def _next_step(self):
-        steps = {"auto": self._focus_step, "ctrl": self._request_step, "parse": self._parse_step}
+        steps = {"auto": self._focus_step, "ctrl": self._request_step, "parse": self._parse_step, "ahead": self._ahead_step}
         step = steps.get(self.mode)
         return step() if step else None
 
-    def next_task(self):
+    def next_task(self, background: bool = False):
+        """下一件工作。background=True 時是背景預先處理（所有文件的前景工作都做完才輪到）。"""
         with self.lock:
             if time.time() < self.paused_until:
                 return None
-            step = self._next_step()
+            if self.reassign:  # 重新分配頁碼只要讀檔，很快；先做，前景的比對才準
+                start = min(self.reassign)
+                return lambda: self._reassign_chunk(start)
+            step = self._background_step() if background else self._next_step()
             if step is None:
-                return self.save if self.dirty else None
+                return self.save if self.dirty and not background else None
             kind, value = step
             if kind == "chunk":
-                return lambda: self._convert_chunk(value)
+                return lambda: self._convert_chunk(value, background)
             if self.paper_map is None:
                 return self._prepare
-            return lambda: self._translate(value)
+            return lambda: self._translate(value, background)
 
     # ---------- 工作 ----------
 
@@ -435,34 +689,56 @@ class DocSession:
             self.paper_map, self.glossary = paper_map, glossary
         self.set_status("")
 
-    def _convert_chunk(self, start: int):
+    def _ocr_pages(self, pages: list):
+        """解析時同時替沒有文字層的頁做 OCR（CPU，和 GPU 上的解析並行），分配頁碼時才比得出來。"""
+        for page in pages:
+            try:
+                if ensure_ocr(str(self.pdf_path), page, self.ocr_dir):
+                    self.ocr_done(page)
+            except Exception:
+                traceback.print_exc()
+
+    def _convert_chunk(self, start: int, background: bool = False):
         parser = self.worker.parser
         pages = list(range(start, start + CHUNK_PAGES + OVERLAP_PAGES))
         load_note = "" if parser.running else "（第一次要載入解析模型，約 1 分鐘）"
-        self.set_status(f"正在解析第 {start + 1}–{start + CHUNK_PAGES} 頁{load_note}")
+        if background:
+            self.set_status(f"{self.background_summary()}｜正在解析第 {start + 1}–{start + CHUNK_PAGES} 頁{load_note}")
+        else:
+            self.set_status(f"正在解析第 {start + 1}–{start + CHUNK_PAGES} 頁{load_note}")
         unload_model()  # 兩邊同時佔著 VRAM 時解析會慢好幾倍，重新載入本機模型只要約 15 秒
+        self.converting = start
+        ocr = threading.Thread(target=self._ocr_pages, args=([p for p in pages if p < self.page_count],),
+                               daemon=True, name="paperai-chunk-ocr")
+        ocr.start()
         try:
             markdown = parser.convert(self.pdf_path, pages)
         except ChunkTimeout:
             self.skipped.add(start)
-            self.set_status(f"第 {start + 1}–{start + CHUNK_PAGES} 頁解析太久，先維持粗翻")
+            self.set_status(f"第 {start + 1}–{start + CHUNK_PAGES} 頁解析太久，先維持粗翻（Shift+\\ 可重試）")
             return
         except ChunkCancelled:
             self.set_status("")
             return
+        finally:
+            self.converting = None
+            ocr.join()
         with self.lock:
-            if self.closed:
+            if self.closed or start in self.chunks:  # 解析期間又被載入過（理論上不會），不重複加入
                 return
             self.chunk_dir.mkdir(exist_ok=True)
             (self.chunk_dir / f"{start}.md").write_text(markdown, encoding="utf-8")
             self._load_chunk(start, markdown)
         self.set_status("")
+        self.broadcast(self.progress())  # 狀態格的「精掃完成」
 
-    def _translate(self, bid: str):
+    def _translate(self, bid: str, background: bool = False):
         with self.lock:
             block = copy.deepcopy(self.originals[bid])
             paper_map, glossary = self.paper_map, self.glossary
-        if self.status:  # 例如上一段的解析逾時提示
+        if background:
+            self.set_status(f"{self.background_summary()}｜正在細翻第 {block.get('page', 0) + 1} 頁")
+        elif self.status:  # 例如上一段的解析逾時提示
             self.set_status("")
         translate_block(block, paper_map, glossary, self.cache)
         with self.lock:
@@ -471,6 +747,7 @@ class DocSession:
             target.update(block)
             self.pending.discard(bid)
             self.dirty = True
+            self.revision += 1
         self.broadcast({"type": "fine", "page": block.get("page")})
         self.broadcast(self.progress())
         if time.time() - self.last_save > SAVE_INTERVAL or not self.pending:
@@ -499,6 +776,7 @@ class Worker(threading.Thread):
         self.parser = make_parser()
         self.running = ""  # 正在處理的文件；刪除時用
         self.release_gpu = False  # 切到關閉後，等手上的工作結束就卸載本機模型
+        self.hold = False  # 程式更新、準備換成新版本：手上的工作做完就不再接新的（autoreload）
 
     # ---------- 對外介面（由 API 執行緒呼叫） ----------
 
@@ -515,6 +793,27 @@ class Worker(threading.Thread):
 
     def notify(self):
         with self.cv:
+            self.cv.notify()
+
+    def pause_for_restart(self, timeout: float) -> bool:
+        """不再接新工作，等手上的做完並存檔；timeout 秒內做完回傳 True。"""
+        deadline = time.time() + timeout
+        with self.cv:
+            self.hold = True
+            self.cv.notify()
+            while self.running and time.time() < deadline:
+                self.cv.wait(timeout=1)
+            if self.running:
+                return False
+            sessions = list(self.sessions.values())
+        for s in sessions:
+            if s.dirty:
+                s.save()
+        return True
+
+    def resume(self):
+        with self.cv:
+            self.hold = False
             self.cv.notify()
 
     def _gpu_wanted(self) -> bool:
@@ -545,15 +844,59 @@ class Worker(threading.Thread):
     # ---------- 排程 ----------
 
     def _next(self):
+        if self.hold:
+            return None, None
         sessions = sorted(self.sessions.values(), key=lambda s: s.last_active, reverse=True)
         for s in sessions:
             task = s.next_task() if s.has_viewers else (s.save if s.dirty else None)
             if task:
                 return task, s
+        # 所有文件的前景都沒事了，才做背景預先處理（最近讀的文件優先）
+        for s in sessions:
+            task = s.next_task(background=True) if s.has_viewers else None
+            if task:
+                return task, s
+        for s in sessions:
+            if not s.has_viewers:
+                continue
+            try:
+                s.check_complete()
+            except Exception:
+                traceback.print_exc()
+            # 背景全部做完：狀態列不要停在「正在解析」；沒通過檢查就說還缺什麼
+            if s.mode == "ahead" and s.status.startswith("背景預先處理："):
+                text = s.background_summary().replace("背景預先處理：", "背景預先處理完成：", 1)
+                s.set_status(text + ("｜" + "；".join(s.issues) if s.issues else ""))
         return None, None
+
+    def _ocr_loop(self):
+        """背景 OCR：ahead 模式、開著的文件，逐頁替沒有文字層的頁做 OCR（只用 CPU；閱讀中要的頁共用同一把鎖，最多等一頁）。"""
+        while True:
+            with self.cv:
+                sessions = [s for s in sorted(self.sessions.values(), key=lambda s: s.last_active, reverse=True)
+                            if s.has_viewers and not s.closed and s.mode == "ahead" and not s.whole]
+            page, session = None, None
+            for s in sessions:
+                try:
+                    page = s.next_ocr_page()
+                except Exception:
+                    traceback.print_exc()
+                    page = None
+                if page is not None:
+                    session = s
+                    break
+            if session is None or self.hold:
+                time.sleep(5)
+                continue
+            try:
+                ensure_ocr(str(session.pdf_path), page, session.ocr_dir)
+            except Exception:
+                traceback.print_exc()
+            session.ocr_done(page)
 
     def run(self):
         self.parser.reset()
+        threading.Thread(target=self._ocr_loop, daemon=True, name="paperai-ocr").start()
         while True:
             with self.cv:
                 task, session = self._next()
@@ -575,10 +918,46 @@ class Worker(threading.Thread):
                 session.on_error(exc)
 
 
-def _pdf_text(pdf_path) -> str:
+def _page_count(pdf_path) -> int:
     import fitz
     pdf = fitz.open(pdf_path)
     try:
-        return "\n".join(page.get_text() for page in pdf)
+        return len(pdf)
+    finally:
+        pdf.close()
+
+
+def _mtime(path) -> float:
+    try:
+        return Path(path).stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _textless_pages(pdf_path) -> list:
+    import fitz
+    pdf = fitz.open(pdf_path)
+    try:
+        return [i for i, page in enumerate(pdf) if needs_ocr(page)]
+    finally:
+        pdf.close()
+
+
+def _pdf_text(pdf_path, ocr_dir=None) -> str:
+    """摘要與術語表用的全文。掃描書的文字層常只有空白（Griffiths 每頁幾百個空白與換行，全本 24 萬字元），
+    直接送給模型會超過 num_ctx、內容也沒用：空白壓成一個，沒有文字的頁改用已有的 OCR 快取。"""
+    import fitz
+    from .pages import ocr_cache_lines
+    pdf = fitz.open(pdf_path)
+    try:
+        texts = []
+        for i, page in enumerate(pdf):
+            text = re.sub(r"[ \t\u00a0]+", " ", page.get_text())
+            text = re.sub(r"\s*\n\s*", "\n", text).strip()
+            if not text and ocr_dir:
+                text = "\n".join(ocr_cache_lines(ocr_dir, i))
+            if text:
+                texts.append(text)
+        return "\n\n".join(texts)
     finally:
         pdf.close()

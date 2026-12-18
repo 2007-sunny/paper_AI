@@ -80,7 +80,30 @@ def generate_glossary(paper_map: dict, full_text: str, output_path) -> list:
         return cached.get("glossary", [])
 
     print("[術語擷取] 生成自動術語表...")
-    prompt = f"""你是專業的 Terminology Agent，負責為學術論文建立術語對齊詞彙表。
+    fallback = {"glossary": []}
+    result = fallback
+    # 採樣長度以字元計，但掃描書的舊文字層（亂碼、符號多）每個字元佔的 token 多很多，
+    # 25000 字可能超過 num_ctx（Griffiths 實測）；超過時縮短採樣再試，不要讓細翻一直卡在「細翻暫停」。
+    for max_chars in SAMPLE_SIZES:
+        try:
+            result = safe_json_parse(call_ai(_glossary_prompt(paper_map, _sample_text(full_text, max_chars))), fallback)
+            break
+        except Exception as exc:
+            if "context length" not in str(exc) or max_chars == SAMPLE_SIZES[-1]:
+                raise
+            print(f"    採樣 {max_chars} 字超過模型可讀長度，縮短後重試")
+    terms = [g for g in result.get("glossary", []) if g.get("term") and g.get("translation")]
+    print(f"    擷取 {len(terms)} 個術語")
+    if terms:
+        save_json_atomic(output_path, {"glossary": terms})
+    return terms
+
+
+SAMPLE_SIZES = (25000, 12000, 6000)  # 術語擷取的內文採樣長度（字元），太長時依序縮短
+
+
+def _glossary_prompt(paper_map: dict, sample: str) -> str:
+    return f"""你是專業的 Terminology Agent，負責為學術論文建立術語對齊詞彙表。
 請從以下論文內文中挑選 15 到 25 個核心術語，包含專有名詞、儀器名稱及學科核心概念。
 
 【任務規則】
@@ -104,16 +127,9 @@ def generate_glossary(paper_map: dict, full_text: str, output_path) -> list:
 摘要：{paper_map.get('summary')}
 
 【論文內文】
-{_sample_text(full_text)}
+{sample}
 
 JSON："""
-    fallback = {"glossary": []}
-    result = safe_json_parse(call_ai(prompt), fallback)
-    terms = [g for g in result.get("glossary", []) if g.get("term") and g.get("translation")]
-    print(f"    擷取 {len(terms)} 個術語")
-    if terms:
-        save_json_atomic(output_path, {"glossary": terms})
-    return terms
 
 
 def load_user_glossary() -> list:

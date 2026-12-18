@@ -5,7 +5,6 @@ import os
 import re
 from dataclasses import dataclass
 
-import ollama
 
 from . import config, library
 
@@ -24,6 +23,7 @@ def active_model() -> str:
 def unload_model() -> None:
     """立刻釋放 VRAM；Ollama 沒開時本來就沒有佔用。"""
     try:
+        import ollama  # 延後匯入：模組本身要 1.6 秒，放在最上面會拖慢服務啟動
         ollama.generate(model=active_model(), keep_alive=0)
     except Exception as e:
         print(f"    [WARNING] 無法卸載模型：{e}")
@@ -35,6 +35,7 @@ def chat(prompt: str, model: str = None, fmt=None, temperature: float = None,
     options = {"num_ctx": config.NUM_CTX, "num_predict": num_predict or config.NUM_PREDICT}
     if temperature is not None:
         options["temperature"] = temperature
+    import ollama
     resp = ollama.chat(
         model=model or active_model(),
         messages=[{"role": "user", "content": prompt}],

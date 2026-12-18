@@ -20,6 +20,18 @@
         "8001"
       ],
       "port": 8001
+    },
+    {
+      "name": "mobile-static",
+      "runtimeExecutable": "python",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8020",
+        "--bind",
+        "127.0.0.1"
+      ],
+      "port": 8020
     }
   ]
 }

@@ -17,6 +17,7 @@ body.side-closed .sidebar { display: none; }
 .history-head { display: flex; align-items: center; gap: 8px; padding: 8px; border-bottom: 1px solid var(--line); }
 .side-actions { display: flex; gap: 6px; padding: 8px; }
 .side-actions .tool { flex: 1; }
+.side-actions #open-bookmarks { flex: 0 0 auto; }
 .side-group { display: flex; align-items: center; gap: 4px; padding: 6px 4px 2px; color: var(--muted); font-size: 12px; }
 .side-group-name { flex: 1; min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .doc-row { display: flex; align-items: flex-start; border-radius: 6px; }
@@ -44,6 +45,12 @@ body.side-closed .sidebar { display: none; }
 .toolbar { display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .doc-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .status { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.stages { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; white-space: nowrap; cursor: default; }
+.stages::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: #9ca3af; }
+.stages[data-level="none"]::before { background: #dc2626; }
+.stages[data-level="ocr"]::before { background: #eab308; }
+.stages[data-level="parsed"]::before { background: #16a34a; }
+.stages[data-level="whole"]::before { background: #9ca3af; }
 .pager { white-space: nowrap; color: var(--muted); }
 .pager input { width: 3.5em; padding: 2px 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--text); font: inherit; text-align: center; }
 .tool { padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: inherit; font: inherit; text-decoration: none; cursor: pointer; white-space: nowrap; }
@@ -83,6 +90,13 @@ body.side-closed .sidebar { display: none; }
 .figure-box .tool:hover { opacity: 1; }
 
 .annot-layer { position: absolute; inset: 0; pointer-events: none; }
+/* PDF 內建連結：蓋在文字層上，只有連結本身接收滑鼠；選字拖曳經過時不攔截 */
+.link-layer { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.link-layer a { position: absolute; pointer-events: auto; cursor: pointer; border-radius: 2px; }
+.link-layer a:hover { background: rgba(37, 99, 235, .12); outline: 1px solid rgba(37, 99, 235, .35); }
+.viewer.drawing .link-layer a, .textLayer.selecting ~ .link-layer a { pointer-events: none; }
+.main { position: relative; }
+.link-back { position: absolute; z-index: 30; right: 24px; bottom: 24px; padding: 8px 14px; border: 1px solid var(--line, #ccd); border-radius: 18px; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .2); cursor: pointer; }
 .annot-mark { position: absolute; mix-blend-mode: multiply; opacity: .4; border-radius: 2px; }
 .annot-mark.flash { outline: 2px solid #e8590c; opacity: .6; }
 .annot-mark[data-color="yellow"], .menu-colors [data-color="yellow"] { background: #ffd43b; }
@@ -175,3 +189,59 @@ body.side-closed .settings-panel { left: 12px; }
 .row { display: flex; flex-wrap: wrap; gap: 6px; }
 
 .notice { position: fixed; z-index: 40; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: 80vw; padding: 7px 14px; border-radius: 6px; background: #222a35; color: #fff; }
+
+/* ---------- 解說面板（右側，notes/ 的解說檔） ---------- */
+.notes-panel { position: relative; width: clamp(280px, 30vw, 420px); flex: none; display: flex; flex-direction: column; background: var(--panel); border-left: 1px solid var(--line); min-width: 0; }
+.notes-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.notes-head strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.notes-body { flex: 1; overflow: auto; padding: 10px 14px 24px; overflow-wrap: anywhere; }
+.note-item { display: block; width: 100%; margin: 0 0 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.note-item:hover { border-color: var(--accent); }
+.note-item.here { border-color: var(--accent); background: var(--active); }
+.note-item strong { display: block; }
+.note-meta { font-size: 12px; color: var(--muted); }
+.note-here { float: right; margin-left: 6px; padding: 0 6px; border-radius: 9px; background: var(--accent); color: var(--panel); font-size: 11px; }
+.note-error { border-color: var(--danger); cursor: default; }
+.note-error .note-meta { color: var(--danger); }
+.notes-section { margin: 12px 0 6px; font-size: 12px; color: var(--muted); }
+.note-content { line-height: 1.7; }
+.note-content h1 { font-size: 18px; margin: 4px 0 8px; }
+.note-content h2 { font-size: 15px; margin: 16px 0 6px; }
+.note-content h3 { font-size: 14px; margin: 12px 0 4px; }
+.note-content blockquote { margin: 10px 0; padding: 6px 10px; border-left: 3px solid var(--line); color: var(--muted); }
+.note-content blockquote.callout { border-left-color: var(--accent); background: var(--active); color: var(--text); border-radius: 0 6px 6px 0; }
+.note-content .callout-title { margin: 0 0 4px; font-weight: 600; font-size: 13px; color: var(--accent); }
+.note-content pre { overflow: auto; padding: 8px; background: var(--bg); border-radius: 6px; }
+.note-content table { border-collapse: collapse; } .note-content td, .note-content th { border: 1px solid var(--line); padding: 2px 6px; }
+.note-content mjx-container[display="true"] { overflow-x: auto; overflow-y: hidden; }
+.note-cite { margin: 0 1px; padding: 0 5px; border: 1px solid var(--accent); border-radius: 9px; background: none; color: var(--accent); font: 600 11px/1.5 var(--font); vertical-align: super; cursor: pointer; }
+.note-cite:hover, .note-cite.active { background: var(--accent); color: var(--panel); }
+.note-cite.page-only { border-style: dashed; }
+/* 引用框到位時閃兩下，平移或跳轉後一眼找到 */
+.citation-box.flash { animation: cite-flash 1.2s ease-out; }
+@keyframes cite-flash { 0%, 40% { background: rgba(232, 89, 12, .35); } 20%, 60% { background: rgba(232, 89, 12, .08); } 80% { background: rgba(232, 89, 12, .3); } 100% { background: rgba(232, 89, 12, .08); } }
+@media (prefers-reduced-motion: reduce) { .citation-box.flash { animation: none; } }
+/* 視窗太窄時解說面板改成浮在右側，PDF 不會被擠到沒有寬度 */
+@media (max-width: 900px) {
+    .notes-panel { position: fixed; top: 0; right: 0; bottom: 0; width: min(380px, 85vw); z-index: 30; box-shadow: -4px 0 16px rgba(0, 0, 0, .18); }
+}
+/* PDF → 解說：被解說引用的段落右側的小標記（不攔截其他滑鼠事件，只有標記本身可以點） */
+.note-marks { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+.note-mark { position: absolute; transform: translateY(-2px); padding: 0 5px; border: 1px solid var(--accent); border-radius: 9px; background: var(--panel); color: var(--accent); font: 600 11px/1.5 var(--font); white-space: nowrap; cursor: pointer; pointer-events: auto; opacity: .55; transition: opacity .12s; }
+.note-mark:hover { opacity: 1; background: var(--accent); color: var(--panel); }
+.note-cite.flash { animation: cite-pulse 1.2s ease-out; }
+@keyframes cite-pulse { 0%, 40%, 80% { box-shadow: 0 0 0 4px rgba(47, 111, 222, .45); } 20%, 60%, 100% { box-shadow: 0 0 0 0 rgba(47, 111, 222, 0); } }
+@media (prefers-reduced-motion: reduce) { .note-cite.flash { animation: none; } }
+/* 解說面板：左邊框拖曳調寬度（雙擊恢復），⤢ 放大成佔滿閱讀區 */
+.notes-resizer { position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; z-index: 5; }
+.notes-resizer:hover, .notes-resizer.dragging { background: linear-gradient(90deg, transparent 3px, var(--accent) 3px, var(--accent) 5px, transparent 5px); }
+body.notes-resizing { cursor: col-resize; user-select: none; }
+body.notes-resizing .viewer { pointer-events: none; }
+body.notes-max .main { display: none; }
+body.notes-max .notes-panel { flex: 1; width: auto !important; }
+body.notes-max .notes-resizer { display: none; }
+body.notes-max .note-content, body.notes-max .notes-body > .note-meta { max-width: 820px; margin-left: auto; margin-right: auto; }
+body.notes-max .note-content { font-size: 15px; }
+@media (max-width: 900px) { body.notes-max .notes-panel { width: 100vw !important; } }
+.note-content table { display: block; max-width: 100%; overflow-x: auto; }
+#mode-hint { white-space: pre-line; }

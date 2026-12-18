@@ -10,6 +10,8 @@ MINERU_EXE = PROJECT_ROOT / ".venv-mineru" / "Scripts" / "mineru.exe"
 MINERU_WORK = OUTPUT_ROOT / "mineru_work"  # 服務在這裡暫存收到的 PDF，停止時刪除
 # 跨文件共用、可手動維護的術語表；優先於自動生成的術語表
 USER_GLOSSARY_PATH = PROJECT_ROOT / "glossary.json"
+# 解說檔（docs/explanations.md）：引用 MCP 寫入、PaperAI 只讀；不放在 output/，刪除翻譯資料時才不會一起刪掉
+NOTES_ROOT = Path(os.environ.get("PAPERAI_NOTES") or PROJECT_ROOT / "notes")
 
 MODEL_NAME = "gemma4:latest"  # 需與 `ollama list` 顯示的名稱一致
 # 思考型模型的 thinking 會大幅拖慢翻譯，預設關閉。
@@ -18,7 +20,7 @@ NUM_CTX = 16384      # 需容納術語擷取的 25000 字元採樣
 NUM_PREDICT = 4096   # 單次回覆上限，避免失控生成
 ROUGH_MONTHLY_CHARS = 450_000  # 每月送 Google 的字元上限，防止意外超額
 ROUGH_MAX_CHARS = 500_000      # Google 每月免費額度，設定頁不能超過
-FINE_MODES = ("auto", "ctrl", "parse", "off")  # 讀到就翻／按 Ctrl 才翻／只解析不翻譯／關閉（不用 GPU）
+FINE_MODES = ("auto", "ctrl", "parse", "ahead", "off")  # 讀到就翻／按 Ctrl 才翻／只解析不翻譯／背景預先處理整份／關閉（不用 GPU）
 FINE_MODE = "auto"
 # 設定頁「進階」的預設值，使用者調整後存在 library.db
 ADVANCED_DEFAULTS = {

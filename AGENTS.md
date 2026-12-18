@@ -21,6 +21,8 @@ PDF 閱讀器只有一個入口：本機服務 server.py（paperai/app.py + sess
 ## 執行（從根目錄）
 python server.py [--no-browser] [--port 8000]
 pythonw server.py --no-browser   # 背景啟動（沒有主控台），輸出寫到 output/server.log
+pythonw server.py                # 桌面捷徑用：已在執行就只開瀏覽器，否則背景啟動並在可連線時開瀏覽器
+python server.py --no-reload     # 改了程式也不自動換成新版本（預設會等手上的工作做完再換）
 python tools/bench_models.py --input "<名稱>.md" --models <模型...>
 python experiments/analyze_v4.py
 
@@ -37,6 +39,7 @@ python experiments/analyze_v4.py
 ## 檔案分類
 - server.py：正式入口。
 - paperai/：正式流程、本機服務與網頁模板。
+- mobile/index.html：手機閱讀頁（單一靜態檔，不連 server.py）。PDF 由使用者在手機上選取、以 PDF.js 在瀏覽器內顯示；書籤與閱讀位置存 localStorage，檔案存 IndexedDB，不和 library.db 同步。主要網址是 GitHub Pages https://2007-sunny.github.io/paper_AI/（`gh-pages` 分支只放 index.html 與 .nojekyll；改了 mobile/index.html 要重新建立該分支的 commit 並推送）；另有 claude.ai Artifact（slug 90b171e6-f73c-423a-bb5c-54d026973f6a，需登入）。
 - glossary.json：使用者術語表（提交 Git）。
 - tools/bench_models.py：模型速度、對齊率與翻譯品質比較。
 - experiments/analyze*.py：v1–v4 實驗分析流程。

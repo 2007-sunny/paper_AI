@@ -5,6 +5,7 @@ import re
 from markdown_it import MarkdownIt
 
 _md = MarkdownIt("commonmark", {"html": True}).enable("table")
+_md_safe = MarkdownIt("commonmark", {"html": False}).enable("table")  # 使用者或外部寫的檔案（解說檔）：HTML 只顯示成文字
 _MATH_RE = re.compile(r"\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\$[^$\n]+?\$")
 _MATH_TOKEN = "QQQLATEXBLOCKZZZ{}QQQ"
 
@@ -28,6 +29,6 @@ def _restore_math(rendered: str, blocks: list) -> str:
     return rendered
 
 
-def render_markdown(text: str) -> str:
+def render_markdown(text: str, safe: bool = False) -> str:
     protected, blocks = _protect_math(text)
-    return _restore_math(_md.render(protected), blocks)
+    return _restore_math((_md_safe if safe else _md).render(protected), blocks)

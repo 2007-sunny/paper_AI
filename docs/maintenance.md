@@ -24,10 +24,11 @@
 | 擷取內容 | `DocSession.extract`（`context` 定位短選取、`whole`）、`_extract_blocks`、`_trim_to_selection`、`_md_words`；路由 `/api/docs/<名稱>/extract`；前端 `loadExtract`、`ask-whole` 按鈕（`askWhole` 預設 true＝整段） |
 | 粗細翻對應 | `DocSession.fine_translation`（`retried`）、`_match_blocks`（單一區塊：`MATCH_PARAGRAPH`、`MATCH_BLOCK`；連續區塊：`MATCH_RUN_BLOCK`、`RUN_TRIM`、`EDGE_ANCHOR`）、`_retry`；沒翻成中文：`translator.untranslated`；切換：前端 `switchSource`、`fillOverlay(el, page, source)`、`/translate` 的 `source` |
 | 翻譯設定 | `library.translation_settings`、`save_translation_settings`、`save_doc_mode`、`fine_mode`；路由 `/api/settings`、`/api/models`、`/api/docs/<名稱>/mode`；預設值 `config.ADVANCED_DEFAULTS` |
-| 細翻模式排程 | `DocSession._next_step`（`_focus_step`、`_request_step`、`_parse_step`、`request_fine`）；`Worker.settings_changed`、`parser.cancel`、`llm.unload_model` |
+| 細翻模式排程 | `DocSession._next_step`（`_focus_step`、`_request_step`、`_parse_step`、`_ahead_step`、`request_fine`）；背景預先處理 `next_task(background=True)`、`_background_step`、`background_summary`、`Worker._ocr_loop`、`next_ocr_page`；完成檢查 `check_complete`、`stages`、`complete`、`_textless_pages`（前端 `renderStages`）；`Worker.settings_changed`、`parser.cancel`、`llm.unload_model` |
+| 自動更新 | `autoreload.watch`、`_restart`、`page_version`、`ready_path`；`Worker.pause_for_restart`、`resume`；`server.py --replace`；前端 `checkVersion`、`userBusy`、`takeReload`、`/api/version` |
 | 背景排程優先順序 | `session.Worker._next` |
 | 細翻範圍（目前頁與預先頁數） | 路由 `/focus` → `DocSession.set_focus`、`_focus_step` |
-| 區塊對應 PDF 頁碼 | `pages.assign_pages` |
+| 區塊對應 PDF 頁碼 | `pages.assign_pages`（掃描頁用 `ocr_cache_words`）；OCR 補齊後 `DocSession.ocr_done` → `_reassign_chunk`；解析時 `_ocr_pages`、`rough.ensure_ocr`、`rough.needs_ocr` |
 | 表格翻譯 | `translator.translate_table` |
 | 單字查詢 | 路由 `/api/lookup`（Google）、`/api/explain`（本機） |
 | 擷取內容 | 路由 `/extract` → `DocSession.extract`（`EDGE_WORDS`）、`_source_text`，字型修正 `rough.fix_font`；前端 `loadExtract` |
@@ -44,12 +45,14 @@ SSE 事件（`/api/docs/<名稱>/events`）：`fine`（page）、`progress`（do
 | 引用跳轉（網址參數） | `readJump`、`jumpTo`、`jumpToPdf`、`markCitation`、`parseBbox`、`holdPosition`；路由 `/api/check-pdf`；`openDoc(name, startPage)`；CSS `.citation-box` |
 | 縮放與渲染 | 前端 `fitPages`（批次寫入、保持 1/3 判斷線位置）、`renderPage`（`renderGen`／`renderTask` 取消舊渲染）、`setZoom`（按鈕，0.1 一階）、滾輪／觸控板縮放的 wheel 處理與 `commitPinch`（手勢中 CSS scale，結束才重排）、`fitOverlay`（二分搜尋放得進框的最大字級，上限為頁高千分比 `overlay_font_max`、下限 `overlay_font_min` px，不用區塊行數）、`lazy` 觀察器 |
 | 重新製作 OCR（覆蓋原始 PDF） | `rough.rebuild_text_layer`、`_is_scan`、`_reading_order`（`_page_units` 的行索引，雙欄先左後右）、`_line_pieces`、`_snap_words`（`SNAP_GAP`、`SNAP_RANGE`）、`_regroup_words`、`_rebuilt_pages`（`REBUILT_MARKER`）；前端 `renderOcrLayer`（逐字 pieces）、`PDF_OPTIONS`（cMapUrl）（`SCAN_IMAGE_COVER`、`REBUILD_MAX_PAGES`）；路由 `POST /api/docs/<名稱>/rebuild-ocr`；`/info` 的 `version`；前端 `rebuild-ocr` 按鈕（`ocrArmed`、`ocrRunning`） |
+| 解說面板 | 格式見 `docs/explanations.md`；`config.NOTES_ROOT`（預設 `notes/`，環境變數 `PAPERAI_NOTES` 可改）；`notes.scan`（依修改時間快取）、`for_doc`、`find`、`render`（`render_markdown(safe=True)`，`[^n]` 換成引用按鈕、callout）；路由 `/api/docs/<名稱>/notes`、`/api/notes/<id>`；前端 `setNotesOpen`、`loadNotes`（每 3 秒）、`renderNotes`、`openNote`（`focusCite` 捲到某個引用）、`notesPageChanged`、`renderNoteMarks`（PDF 上的「解」標記），引用點擊走 `jumpTo`；跨文件引用的目標由 `notes.jump_targets` 決定 |
 | 書籤與目錄 | `library.list_bookmarks`、`add_bookmark`、`rename_bookmark`、`delete_bookmark`；路由 `/api/docs/<名稱>/bookmarks`、`/api/bookmarks/<id>`；前端 `loadBookmarks`、`loadOutline`、`bookmarkRows`、`outlineRows`、`addBookmark`、`scrollToSpot`；自訂目錄 `library.get_outline`、`save_outline`、`reset_outline`，路由 `/api/docs/<名稱>/outline`，前端 `linkOutline`、`saveOutline`、`editOutline`、`insertOutline`、`outlineHead` |
 | 標記與註解 | `library.list_annotations`、`add_annotation`、`update_annotation`、`delete_annotation`；路由 `/api/docs/<名稱>/annotations`、`/api/annotations/<id>`；前端 `loadAnnotations`、`renderAnnotations`、`selectionRects`、`createAnnotations`、框選的 `setDrawing`／`textInBox`、`showAnnotationMenu`、`annotationRows` |
 | 設定選單與設置 | `showFlyout`、`renderSettings`、`saveSettings`、`loadModels`、`currentMode` |
 | 資料夾樹（次級資料夾預設收合） | `folderTree`、`treeRows` |
 | 刪除流程 | `startDelete`、`delete-next`、`delete-confirm` |
 | PDF 顯示與文字層 | `openDoc`、`renderPage`、`fitPages`（PDF.js 3.11 由 cdnjs 載入） |
+| PDF 內建連結 | 前端 `renderLinks`（`.link-layer`）、`destSpot`（目的地換成頁與比例，目錄共用）、`followLink`、`goLinkBack`（`#link-back`、Alt+←） |
 | 閱讀位置回報 | `reportPosition` |
 | Ctrl 判定 | `ctrlAlone` 與其 keydown／keyup 監聽 |
 | 譯文覆蓋 | `toggleParagraph`、`fillOverlay`、`fitOverlay`（`MIN_FONT`） |

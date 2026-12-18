@@ -439,8 +439,31 @@ def _cached_ocr(page, cache: Path) -> dict:
             return {"lines": [], "regions": []}
         result = {"lines": lines, "words": _snap_words(words, page), "regions": _layout_regions(image)}
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    tmp = cache.with_suffix(".tmp")  # 先寫暫存檔：服務中途結束（例如自動換版本）時不會留下寫一半的快取
+    tmp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, cache)
     return result
+
+
+def needs_ocr(page) -> bool:
+    """沒有文字層的頁（掃描檔）；和 page_blocks 改用 OCR 的條件相同。"""
+    return not any(b[4].strip() for b in page.get_text("blocks", sort=False) if b[6] == 0)
+
+
+def ensure_ocr(pdf_path: str, page: int, ocr_dir: str) -> bool:
+    """背景 OCR 與解析時用：沒有文字層而且還沒有快取的頁做 OCR 並存檔。真的做了 OCR 才回傳 True。"""
+    import fitz
+    cache = Path(ocr_dir) / f"{page}.json"
+    if cache.is_file():
+        return False
+    pdf = fitz.open(pdf_path)
+    try:
+        if page >= len(pdf) or not needs_ocr(pdf[page]):
+            return False
+        _cached_ocr(pdf[page], cache)
+        return True
+    finally:
+        pdf.close()
 
 
 SCAN_IMAGE_COVER = 0.5   # 圖片蓋住頁面這麼多才算掃描頁；電子版頁面保留原本的文字
